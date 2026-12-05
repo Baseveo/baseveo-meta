@@ -1,0 +1,70 @@
+package catalog_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/baseveo/baseveo-meta/internal/catalog"
+)
+
+type fakeReader struct {
+	schemas []string
+	tables  []catalog.Table
+	err     error
+}
+
+func (reader fakeReader) Schemas(context.Context) ([]string, error) {
+	return reader.schemas, reader.err
+}
+
+func (reader fakeReader) Tables(context.Context, string) ([]catalog.Table, error) {
+	return reader.tables, reader.err
+}
+
+func serve(t *testing.T, reader catalog.Reader, path string) *httptest.ResponseRecorder {
+	router := http.NewServeMux()
+	catalog.NewHandler(reader).Register(router, func(next http.Handler) http.Handler { return next })
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	return recorder
+}
+
+func TestSchemasAreListed(t *testing.T) {
+	recorder := serve(t, fakeReader{schemas: []string{"public", "shop"}}, "/schemas")
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.JSONEq(t, `{"schemas":["public","shop"]}`, recorder.Body.String())
+}
+
+func TestTablesComeWithTheirColumns(t *testing.T) {
+	reader := fakeReader{tables: []catalog.Table{{
+		Name: "todos", Kind: catalog.KindTable, PrimaryKey: []string{"id"},
+		Columns: []catalog.Column{{Name: "id", Type: "bigint", Identity: true}},
+	}}}
+
+	recorder := serve(t, reader, "/schemas/public/tables")
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.JSONEq(t, `{"tables":[{"name":"todos","kind":"table","row_level_security":false,"estimated_rows":null,
+		"primary_key":["id"],"columns":[{"name":"id","type":"bigint","nullable":false,"default":null,"identity":true,"generated":false}]}]}`,
+		recorder.Body.String())
+}
+
+func TestAnUnknownSchemaIsNotFound(t *testing.T) {
+	recorder := serve(t, fakeReader{err: catalog.ErrSchemaNotFound}, "/schemas/nope/tables")
+
+	assert.Equal(t, http.StatusNotFound, recorder.Code)
+	assert.JSONEq(t, `{"error":"not_found","message":"no schema with this name"}`, recorder.Body.String())
+}
+
+func TestADatabaseFailureHidesItsDetails(t *testing.T) {
+	recorder := serve(t, fakeReader{err: errors.New("connection refused on 10.0.0.3")}, "/schemas")
+
+	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	assert.NotContains(t, recorder.Body.String(), "10.0.0.3")
+}

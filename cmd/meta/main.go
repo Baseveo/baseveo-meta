@@ -1,0 +1,90 @@
+// Command meta runs the Baseveo meta service: the catalog and SQL API behind Studio.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/baseveo/baseveo-meta/internal/catalog"
+	"github.com/baseveo/baseveo-meta/internal/config"
+	"github.com/baseveo/baseveo-meta/internal/health"
+	"github.com/baseveo/baseveo-meta/internal/identity"
+	"github.com/baseveo/baseveo-meta/internal/sqlrunner"
+)
+
+const (
+	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout   = 10 * time.Second
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("service stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	settings, err := config.Load(os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(signalContext, settings.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("create database pool: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(signalContext); err != nil {
+		return fmt.Errorf("reach database: %w", err)
+	}
+
+	runner, err := sqlrunner.NewPostgres(settings.DatabaseURL, settings.Schema, settings.StatementTimeout, settings.MaxRows)
+	if err != nil {
+		return fmt.Errorf("prepare SQL runner: %w", err)
+	}
+
+	router := http.NewServeMux()
+	router.Handle("GET /healthz", health.NewHandler("meta"))
+	catalog.NewHandler(catalog.NewPostgres(pool)).Register(router, identity.RequireServiceRole)
+	sqlrunner.NewHandler(runner).Register(router, identity.RequireServiceRole)
+
+	address := ":" + settings.Port
+	server := &http.Server{
+		Addr:              address,
+		Handler:           router,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	serverErrors := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "address", address)
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErrors:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-signalContext.Done():
+	}
+
+	// A fresh context: the signal context is already cancelled at this point.
+	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	return server.Shutdown(shutdownContext)
+}

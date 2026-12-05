@@ -1,0 +1,31 @@
+# baseveo-meta
+
+Service Go de Baseveo : catalogue et SQL pour Studio, réservé à la clé `service_role`. API et configuration dans `README.md`.
+
+## Commandes
+
+- `make test` : tests unitaires (`go test -race ./...`), sans base de données
+- `make test-integration` : catalogue et scripts sur un vrai Postgres ; demande `BASEVEO_META_TEST_DATABASE_URL` vers une base jetable, en superutilisateur
+- `make lint` : golangci-lint v2, fichiers `integration` compris
+- `make check` : lint, tests unitaires et compilation, à lancer avant de rendre une modification
+- CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint, `make test build`, puis `make test-integration` sur un Postgres 18 jetable
+
+## Structure
+
+- `internal/catalog` : types du catalogue, interface `Reader`, handler HTTP, lecture dans `pg_catalog` (`postgres.go`)
+- `internal/sqlrunner` : types des résultats, interface `Runner`, handler HTTP, exécution des scripts (`postgres.go`)
+- `internal/identity` : refuse tout rôle autre que `service_role`
+- `internal/response` : corps JSON et erreurs communs
+- `internal/config` : variables d'environnement
+
+## Règles de sécurité à ne pas casser
+
+- Chaque route passe par `identity.RequireServiceRole`, même si le gateway filtre déjà `/meta/v1`.
+- Un script a sa propre connexion, fermée après lui : jamais de script sur une connexion du pool, qui garderait ses `SET` et transactions ouvertes.
+- `search_path` fixé au schéma exposé à chaque connexion de script.
+- Les erreurs internes (connexion, catalogue) sont journalisées, jamais renvoyées telles quelles au client ; seules les erreurs Postgres d'un script le sont.
+
+## Conventions
+
+- Imports groupés stdlib, externes, puis `github.com/baseveo`. Tests table-driven avec testify, Arrange-Act-Assert.
+- Pas de dépendance à `baseveo-go` : pas de migration, pas d'exécution avec le rôle de l'appelant. Si cela change, la vendoriser comme les autres services.

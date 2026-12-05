@@ -1,0 +1,137 @@
+package catalog
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Postgres reads the catalog of the database behind pool.
+type Postgres struct {
+	pool *pgxpool.Pool
+}
+
+// NewPostgres returns a Reader over pool.
+func NewPostgres(pool *pgxpool.Pool) *Postgres {
+	return &Postgres{pool: pool}
+}
+
+// Relation kinds listed: tables, partitioned tables, views, materialized views, foreign tables.
+const relationKinds = "('r', 'p', 'v', 'm', 'f')"
+
+const schemasQuery = `
+SELECT nspname FROM pg_namespace
+WHERE nspname <> 'information_schema' AND nspname NOT LIKE 'pg\_%'
+ORDER BY nspname`
+
+const tablesQuery = `
+SELECT c.relname,
+       CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized_view' WHEN 'f' THEN 'foreign_table' ELSE 'table' END,
+       c.relrowsecurity,
+       CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END,
+       coalesce((
+           SELECT array_agg(a.attname ORDER BY key.position)
+           FROM pg_index i
+           CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS key(attnum, position)
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = key.attnum
+           WHERE i.indrelid = c.oid AND i.indisprimary
+       ), '{}')
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relkind IN ` + relationKinds + `
+ORDER BY c.relname`
+
+const columnsQuery = `
+SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
+       CASE WHEN a.attgenerated = '' THEN pg_get_expr(d.adbin, d.adrelid) END,
+       a.attidentity <> '', a.attgenerated <> ''
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+WHERE n.nspname = $1 AND c.relkind IN ` + relationKinds + ` AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY c.relname, a.attnum`
+
+// Schemas implements Reader.
+func (postgres *Postgres) Schemas(ctx context.Context) ([]string, error) {
+	rows, err := postgres.pool.Query(ctx, schemasQuery)
+	if err != nil {
+		return nil, fmt.Errorf("query schemas: %w", err)
+	}
+	schemas, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read schemas: %w", err)
+	}
+	return schemas, nil
+}
+
+// Tables implements Reader. Both catalog queries run in one read-only transaction, so a table
+// created in between cannot appear without its columns.
+func (postgres *Postgres) Tables(ctx context.Context, schema string) ([]Table, error) {
+	var tables []Table
+	err := pgx.BeginTxFunc(ctx, postgres.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(transaction pgx.Tx) error {
+		var exists bool
+		if err := transaction.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", schema).Scan(&exists); err != nil {
+			return fmt.Errorf("look up schema: %w", err)
+		}
+		if !exists {
+			return ErrSchemaNotFound
+		}
+
+		var err error
+		tables, err = readTables(ctx, transaction, schema)
+		if err != nil {
+			return err
+		}
+		return addColumns(ctx, transaction, schema, tables)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tables, nil
+}
+
+func readTables(ctx context.Context, transaction pgx.Tx, schema string) ([]Table, error) {
+	rows, err := transaction.Query(ctx, tablesQuery, schema)
+	if err != nil {
+		return nil, fmt.Errorf("query tables: %w", err)
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Table, error) {
+		table := Table{Columns: []Column{}}
+		err := row.Scan(&table.Name, &table.Kind, &table.RowLevelSecurity, &table.EstimatedRows, &table.PrimaryKey)
+		return table, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read tables: %w", err)
+	}
+	return tables, nil
+}
+
+func addColumns(ctx context.Context, transaction pgx.Tx, schema string, tables []Table) error {
+	byName := make(map[string]*Table, len(tables))
+	for index := range tables {
+		byName[tables[index].Name] = &tables[index]
+	}
+
+	rows, err := transaction.Query(ctx, columnsQuery, schema)
+	if err != nil {
+		return fmt.Errorf("query columns: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tableName string
+		var column Column
+		if err := rows.Scan(&tableName, &column.Name, &column.Type, &column.Nullable, &column.Default, &column.Identity, &column.Generated); err != nil {
+			return fmt.Errorf("read column: %w", err)
+		}
+		if table, found := byName[tableName]; found {
+			table.Columns = append(table.Columns, column)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read columns: %w", err)
+	}
+	return nil
+}
