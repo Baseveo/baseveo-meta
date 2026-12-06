@@ -39,6 +39,7 @@ Erreurs de `POST /query` : `query_failed` (400) avec `code` (SQLSTATE), `message
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
 | `DATABASE_URL` | obligatoire | Connexion à la base, avec l'utilisateur qui exécutera les scripts |
+| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
 | `DB_SCHEMA` | `public` | Schéma où arrivent les noms sans schéma ; celui que rest expose |
 | `MAX_ROWS` | `1000` | Lignes renvoyées au plus par instruction |
 | `STATEMENT_TIMEOUT` | `30s` | Durée maximum d'une instruction |

@@ -4,7 +4,8 @@ FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /source
 COPY . .
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/meta ./cmd/meta
+# Dependencies come from vendor/: the build needs no access to the private baseveo-go repo.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpath -ldflags="-s -w" -o /out/meta ./cmd/meta
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/meta /meta

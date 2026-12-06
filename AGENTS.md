@@ -29,4 +29,5 @@ Service Go de Baseveo : catalogue et SQL pour Studio, réservé à la clé `serv
 ## Conventions
 
 - Imports groupés stdlib, externes, puis `github.com/baseveo`. Tests table-driven avec testify, Arrange-Act-Assert.
-- Pas de dépendance à `baseveo-go` : pas de migration, pas d'exécution avec le rôle de l'appelant. Si cela change, la vendoriser comme les autres services.
+- `github.com/baseveo/baseveo-go` (seulement `gatewayauth`) est vendorisé dans `vendor/` : après un nouveau tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
+- Toutes les routes sauf `GET /healthz` s'enregistrent sur le mux `api`, enveloppé par `gatewayauth` (baseveo-go) : rien d'autre sur le mux racine, sinon la route accepte des en-têtes d'identité de n'importe qui.

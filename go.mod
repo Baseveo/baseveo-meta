@@ -3,6 +3,7 @@ module github.com/baseveo/baseveo-meta
 go 1.26.0
 
 require (
+	github.com/baseveo/baseveo-go v0.3.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/stretchr/testify v1.12.1
 )
