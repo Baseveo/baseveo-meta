@@ -33,8 +33,7 @@ Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatif
 | --- | --- | --- |
 | `query_failed` | 400 | erreur de Postgres : `code` (SQLSTATE), `reason` (nom de la condition, comme `undefined_column`, ou de sa classe), `detail`, `hint`, `table`, `column`, `constraint`, `position` (caractère du script, à partir de 1). `detail` est envoyé tel quel : seule la clé `service_role` atteint meta |
 | `statement_timeout` | 503 | mêmes champs, `reason` = `query_canceled` |
-| `invalid_query` | 400 | `reason` : `invalid_json` (avec `position` dans le corps), `unknown_field`, `invalid_field_type`, `empty_query` |
-| `body_too_large` | 413 | script au-delà de 1 Mio |
+| `invalid_query` | 400 | `reason` : `invalid_json` (avec `position` dans le corps), `unknown_field` (avec `expected` et `suggestion`), `invalid_field_type`, `empty_query` ; 413 avec `reason` = `body_too_large` pour un corps au-delà de 1 Mio |
 | `database_unavailable` | 503 | |
 | `not_found` | 404 | `unknown_schema` (schémas existants dans `expected`), `unknown_route` |
 | `method_not_allowed` | 405 | méthodes acceptées dans `expected` et `Allow` |

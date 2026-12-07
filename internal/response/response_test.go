@@ -10,36 +10,22 @@ import (
 	"github.com/baseveo/baseveo-meta/internal/response"
 )
 
-func newRouter() http.Handler {
-	router := http.NewServeMux()
-	router.HandleFunc("POST /query", func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusTeapot) })
-	return response.WithJSONErrors(router)
-}
-
-func TestUnknownRoutesAnswerInJSON(t *testing.T) {
+func TestWritesAnErrorWithItsCodeAndMessage(t *testing.T) {
 	recorder := httptest.NewRecorder()
 
-	newRouter().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/nope", nil))
+	response.WriteError(recorder, http.StatusUnauthorized, "missing_identity", "requests must come through the gateway")
 
-	assert.Equal(t, http.StatusNotFound, recorder.Code)
+	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 	assert.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
-	assert.JSONEq(t, `{"error":"not_found","reason":"unknown_route","message":"no route GET /nope"}`, recorder.Body.String())
+	assert.JSONEq(t, `{"error":"missing_identity","message":"requests must come through the gateway"}`, recorder.Body.String())
 }
 
-func TestUnacceptedMethodsListTheAcceptedOnes(t *testing.T) {
+func TestWritesAValueAsJSON(t *testing.T) {
 	recorder := httptest.NewRecorder()
 
-	newRouter().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/query", nil))
+	response.WriteJSON(recorder, http.StatusOK, map[string][]string{"schemas": {"public"}})
 
-	assert.Equal(t, http.StatusMethodNotAllowed, recorder.Code)
-	assert.Equal(t, "POST", recorder.Header().Get("Allow"))
-	assert.JSONEq(t, `{"error":"method_not_allowed","message":"GET is not accepted on /query","expected":["POST"]}`, recorder.Body.String())
-}
-
-func TestMatchedRoutesRunAsUsual(t *testing.T) {
-	recorder := httptest.NewRecorder()
-
-	newRouter().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/query", nil))
-
-	assert.Equal(t, http.StatusTeapot, recorder.Code)
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+	assert.JSONEq(t, `{"schemas":["public"]}`, recorder.Body.String())
 }

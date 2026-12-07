@@ -5,6 +5,7 @@ package identity
 import (
 	"net/http"
 
+	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-meta/internal/response"
 )
 
@@ -24,7 +25,7 @@ func RequireServiceRole(next http.Handler) http.Handler {
 		case ServiceRole:
 			next.ServeHTTP(writer, request)
 		default:
-			response.WriteJSON(writer, http.StatusForbidden, response.Error{
+			httperror.Write(writer, http.StatusForbidden, httperror.Response{
 				Error: "forbidden", Reason: "role_not_allowed", Message: "the meta API needs the service_role key",
 				Parameter: "apikey", Expected: []string{ServiceRole},
 			})

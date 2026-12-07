@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-meta/internal/response"
 )
 
@@ -48,7 +49,7 @@ func (handler *Handler) tables(writer http.ResponseWriter, request *http.Request
 	tables, err := handler.reader.Tables(request.Context(), schema)
 	switch {
 	case errors.Is(err, ErrSchemaNotFound):
-		refusal := response.Error{Error: "not_found", Reason: "unknown_schema", Message: fmt.Sprintf("no schema %q", schema), Parameter: "schema"}
+		refusal := httperror.Response{Error: "not_found", Reason: "unknown_schema", Message: fmt.Sprintf("no schema %q", schema), Parameter: "schema"}
 		// The list only helps: without it the answer is still right.
 		schemas, listErr := handler.reader.Schemas(request.Context())
 		if listErr != nil {
@@ -56,7 +57,7 @@ func (handler *Handler) tables(writer http.ResponseWriter, request *http.Request
 		} else {
 			refusal.Expected = schemas
 		}
-		response.WriteJSON(writer, http.StatusNotFound, refusal)
+		httperror.Write(writer, http.StatusNotFound, refusal)
 	case err != nil:
 		slog.ErrorContext(request.Context(), "tables not read", "error", err)
 		response.WriteError(writer, http.StatusInternalServerError, "internal_error", "the catalog could not be read")

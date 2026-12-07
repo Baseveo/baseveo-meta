@@ -15,11 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/baseveo/baseveo-go/gatewayauth"
+	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-meta/internal/catalog"
 	"github.com/baseveo/baseveo-meta/internal/config"
 	"github.com/baseveo/baseveo-meta/internal/health"
 	"github.com/baseveo/baseveo-meta/internal/identity"
-	"github.com/baseveo/baseveo-meta/internal/response"
 	"github.com/baseveo/baseveo-meta/internal/sqlrunner"
 )
 
@@ -69,7 +69,7 @@ func run() error {
 	api := http.NewServeMux()
 	catalog.NewHandler(catalog.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
 	sqlrunner.NewHandler(runner).Register(api, identity.RequireServiceRole)
-	router.Handle("/", guard.Wrap(response.WithJSONErrors(api)))
+	router.Handle("/", guard.Wrap(httperror.WithJSONErrors(api)))
 
 	address := ":" + settings.Port
 	server := &http.Server{

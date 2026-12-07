@@ -72,7 +72,7 @@ func TestTheScriptRefusesBadRequests(t *testing.T) {
 		{name: "not JSON", body: "SELECT 1", wantStatus: http.StatusBadRequest, wantError: "invalid_query"},
 		{name: "unknown field", body: `{"sql":"SELECT 1"}`, wantStatus: http.StatusBadRequest, wantError: "invalid_query"},
 		{name: "empty script", runner: fakeRunner{err: sqlrunner.ErrEmptyScript}, body: `{"query":" "}`, wantStatus: http.StatusBadRequest, wantError: "invalid_query"},
-		{name: "over 1 MiB", body: `{"query":"` + strings.Repeat("x", 1<<20) + `"}`, wantStatus: http.StatusRequestEntityTooLarge, wantError: "body_too_large"},
+		{name: "over 1 MiB", body: `{"query":"` + strings.Repeat("x", 1<<20) + `"}`, wantStatus: http.StatusRequestEntityTooLarge, wantError: "invalid_query"},
 		{name: "timeout", runner: fakeRunner{err: &sqlrunner.QueryError{Code: "57014", Message: "canceling statement due to statement timeout"}}, body: `{"query":"SELECT pg_sleep(60)"}`, wantStatus: http.StatusServiceUnavailable, wantError: "statement_timeout"},
 		{name: "database down", runner: fakeRunner{err: errors.New("connect: refused")}, body: `{"query":"SELECT 1"}`, wantStatus: http.StatusServiceUnavailable, wantError: "database_unavailable"},
 	}

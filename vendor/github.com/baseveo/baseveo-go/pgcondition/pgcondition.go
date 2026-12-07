@@ -1,7 +1,10 @@
-package sqlrunner
+// Package pgcondition names Postgres SQLSTATE codes the way the PostgreSQL manual does
+// (appendix "Error Codes"), so that API errors carry a name clients can match on rather than
+// a five-character code.
+package pgcondition
 
 // conditionNames gives the name the PostgreSQL manual (appendix "Error Codes") documents for
-// the SQLSTATEs a script commonly meets. Clients match on these names rather than on codes.
+// the SQLSTATEs the services commonly meet. Clients match on these names rather than on codes.
 var conditionNames = map[string]string{
 	"0A000": "feature_not_supported",
 	"22000": "data_exception",
@@ -77,8 +80,8 @@ var classNames = map[string]string{
 	"XX": "internal_error",
 }
 
-// ConditionName names a SQLSTATE, or its class, or returns "" for a code it does not know.
-func ConditionName(code string) string {
+// Name names a SQLSTATE, or its class, or returns "" for a code it does not know.
+func Name(code string) string {
 	if name, known := conditionNames[code]; known {
 		return name
 	}

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/baseveo/baseveo-go/pgcondition"
 )
 
 // Postgres runs scripts on a database, each on a connection of its own.
@@ -57,7 +59,7 @@ func (postgres *Postgres) Run(ctx context.Context, script string) ([]Result, err
 	if errors.As(err, &postgresError) {
 		return nil, &QueryError{
 			Code:       postgresError.Code,
-			Reason:     ConditionName(postgresError.Code),
+			Reason:     pgcondition.Name(postgresError.Code),
 			Message:    postgresError.Message,
 			Detail:     postgresError.Detail,
 			Hint:       postgresError.Hint,

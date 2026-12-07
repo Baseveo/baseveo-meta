@@ -50,7 +50,7 @@ func TestBadBodiesSayWhatIsWrong(t *testing.T) {
 		},
 		{
 			name: "over 1 MiB", body: `{"query":"` + strings.Repeat("x", 1<<20) + `"}`, status: http.StatusRequestEntityTooLarge,
-			expected: `{"error":"body_too_large","message":"the script is over 1 MiB","parameter":"body"}`,
+			expected: `{"error":"invalid_query","reason":"body_too_large","message":"request body must not exceed 1 MiB","parameter":"body"}`,
 		},
 	}
 	for _, test := range tests {
@@ -60,29 +60,6 @@ func TestBadBodiesSayWhatIsWrong(t *testing.T) {
 			assert.Equal(t, test.status, recorder.Code)
 			assert.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
 			assert.JSONEq(t, test.expected, recorder.Body.String())
-		})
-	}
-}
-
-func TestConditionNamesFollowThePostgresManual(t *testing.T) {
-	tests := []struct {
-		code     string
-		expected string
-	}{
-		{code: "42P01", expected: "undefined_table"},
-		{code: "42703", expected: "undefined_column"},
-		{code: "42601", expected: "syntax_error"},
-		{code: "22P02", expected: "invalid_text_representation"},
-		{code: "22999", expected: "data_exception"},
-		{code: "23999", expected: "integrity_constraint_violation"},
-		{code: "XX000", expected: "internal_error"},
-		{code: "ZZ999", expected: ""},
-	}
-	for _, test := range tests {
-		t.Run(test.code, func(t *testing.T) {
-			name := sqlrunner.ConditionName(test.code)
-
-			assert.Equal(t, test.expected, name)
 		})
 	}
 }
