@@ -66,10 +66,29 @@ func TestAFailingStatementRollsBackTheScript(t *testing.T) {
 	var queryError *sqlrunner.QueryError
 	require.ErrorAs(t, err, &queryError)
 	assert.Equal(t, "42601", queryError.Code)
+	assert.Equal(t, "syntax_error", queryError.Reason)
 	assert.Positive(t, queryError.Position)
 	results, err := runner.Run(context.Background(), "SELECT count(*) FROM public.meta_rollback; DROP TABLE public.meta_rollback")
 	require.NoError(t, err)
 	assert.Equal(t, "0", *results[0].Rows[0][0])
+}
+
+func TestConstraintErrorsNameTheirObjects(t *testing.T) {
+	runner := newRunner(t, 5*time.Second, 100)
+	_, err := runner.Run(context.Background(), "DROP TABLE IF EXISTS public.meta_keys; CREATE TABLE public.meta_keys (id int PRIMARY KEY, title text NOT NULL)")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := runner.Run(context.Background(), "DROP TABLE public.meta_keys")
+		assert.NoError(t, err)
+	})
+
+	_, err = runner.Run(context.Background(), "INSERT INTO public.meta_keys VALUES (1, NULL)")
+
+	var queryError *sqlrunner.QueryError
+	require.ErrorAs(t, err, &queryError)
+	assert.Equal(t, "not_null_violation", queryError.Reason)
+	assert.Equal(t, "meta_keys", queryError.Table)
+	assert.Equal(t, "title", queryError.Column)
 }
 
 func TestSessionSettingsDoNotReachTheNextScript(t *testing.T) {

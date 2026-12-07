@@ -24,7 +24,10 @@ func RequireServiceRole(next http.Handler) http.Handler {
 		case ServiceRole:
 			next.ServeHTTP(writer, request)
 		default:
-			response.WriteError(writer, http.StatusForbidden, "forbidden", "the meta API needs the service_role key")
+			response.WriteJSON(writer, http.StatusForbidden, response.Error{
+				Error: "forbidden", Reason: "role_not_allowed", Message: "the meta API needs the service_role key",
+				Parameter: "apikey", Expected: []string{ServiceRole},
+			})
 		}
 	})
 }

@@ -56,11 +56,15 @@ func (postgres *Postgres) Run(ctx context.Context, script string) ([]Result, err
 	var postgresError *pgconn.PgError
 	if errors.As(err, &postgresError) {
 		return nil, &QueryError{
-			Code:     postgresError.Code,
-			Message:  postgresError.Message,
-			Detail:   postgresError.Detail,
-			Hint:     postgresError.Hint,
-			Position: postgresError.Position,
+			Code:       postgresError.Code,
+			Reason:     ConditionName(postgresError.Code),
+			Message:    postgresError.Message,
+			Detail:     postgresError.Detail,
+			Hint:       postgresError.Hint,
+			Table:      postgresError.TableName,
+			Column:     postgresError.ColumnName,
+			Constraint: postgresError.ConstraintName,
+			Position:   postgresError.Position,
 		}
 	}
 	if err != nil {

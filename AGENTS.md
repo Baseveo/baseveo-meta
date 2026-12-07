@@ -14,9 +14,9 @@ Service Go de Baseveo : catalogue et SQL pour Studio, réservé à la clé `serv
 ## Structure
 
 - `internal/catalog` : types du catalogue, interface `Reader`, handler HTTP, lecture dans `pg_catalog` (`postgres.go`)
-- `internal/sqlrunner` : types des résultats, interface `Runner`, handler HTTP, exécution des scripts (`postgres.go`)
+- `internal/sqlrunner` : types des résultats, interface `Runner`, handler HTTP, exécution des scripts (`postgres.go`), noms des conditions Postgres (`conditions.go`)
 - `internal/identity` : refuse tout rôle autre que `service_role`
-- `internal/response` : corps JSON et erreurs communs
+- `internal/response` : corps JSON et erreurs communs (décision 0016), 404 et 405 en JSON (`WithJSONErrors`)
 - `internal/config` : variables d'environnement
 
 ## Règles de sécurité à ne pas casser

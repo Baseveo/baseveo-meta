@@ -19,6 +19,7 @@ import (
 	"github.com/baseveo/baseveo-meta/internal/config"
 	"github.com/baseveo/baseveo-meta/internal/health"
 	"github.com/baseveo/baseveo-meta/internal/identity"
+	"github.com/baseveo/baseveo-meta/internal/response"
 	"github.com/baseveo/baseveo-meta/internal/sqlrunner"
 )
 
@@ -68,7 +69,7 @@ func run() error {
 	api := http.NewServeMux()
 	catalog.NewHandler(catalog.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
 	sqlrunner.NewHandler(runner).Register(api, identity.RequireServiceRole)
-	router.Handle("/", guard.Wrap(api))
+	router.Handle("/", guard.Wrap(response.WithJSONErrors(api)))
 
 	address := ":" + settings.Port
 	server := &http.Server{

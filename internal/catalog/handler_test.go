@@ -16,6 +16,8 @@ type fakeReader struct {
 	schemas []string
 	tables  []catalog.Table
 	err     error
+	// tablesErr, when set, is what Tables fails with instead of err.
+	tablesErr error
 }
 
 func (reader fakeReader) Schemas(context.Context) ([]string, error) {
@@ -23,6 +25,9 @@ func (reader fakeReader) Schemas(context.Context) ([]string, error) {
 }
 
 func (reader fakeReader) Tables(context.Context, string) ([]catalog.Table, error) {
+	if reader.tablesErr != nil {
+		return nil, reader.tablesErr
+	}
 	return reader.tables, reader.err
 }
 
@@ -55,11 +60,19 @@ func TestTablesComeWithTheirColumns(t *testing.T) {
 		recorder.Body.String())
 }
 
-func TestAnUnknownSchemaIsNotFound(t *testing.T) {
-	recorder := serve(t, fakeReader{err: catalog.ErrSchemaNotFound}, "/schemas/nope/tables")
+func TestAnUnknownSchemaListsTheSchemas(t *testing.T) {
+	recorder := serve(t, fakeReader{schemas: []string{"public", "shop"}, tablesErr: catalog.ErrSchemaNotFound}, "/schemas/nope/tables")
 
 	assert.Equal(t, http.StatusNotFound, recorder.Code)
-	assert.JSONEq(t, `{"error":"not_found","message":"no schema with this name"}`, recorder.Body.String())
+	assert.JSONEq(t, `{"error":"not_found","reason":"unknown_schema","message":"no schema \"nope\"","parameter":"schema","expected":["public","shop"]}`,
+		recorder.Body.String())
+}
+
+func TestAnUnknownSchemaIsReportedEvenIfTheSchemasCannotBeListed(t *testing.T) {
+	recorder := serve(t, fakeReader{err: errors.New("connection lost"), tablesErr: catalog.ErrSchemaNotFound}, "/schemas/nope/tables")
+
+	assert.Equal(t, http.StatusNotFound, recorder.Code)
+	assert.JSONEq(t, `{"error":"not_found","reason":"unknown_schema","message":"no schema \"nope\"","parameter":"schema"}`, recorder.Body.String())
 }
 
 func TestADatabaseFailureHidesItsDetails(t *testing.T) {
@@ -67,4 +80,5 @@ func TestADatabaseFailureHidesItsDetails(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 	assert.NotContains(t, recorder.Body.String(), "10.0.0.3")
+	assert.Contains(t, recorder.Body.String(), `"error":"internal_error"`)
 }

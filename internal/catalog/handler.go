@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -36,20 +37,29 @@ func (handler *Handler) schemas(writer http.ResponseWriter, request *http.Reques
 	schemas, err := handler.reader.Schemas(request.Context())
 	if err != nil {
 		slog.ErrorContext(request.Context(), "schemas not read", "error", err)
-		response.WriteError(writer, http.StatusInternalServerError, "internal", "the catalog could not be read")
+		response.WriteError(writer, http.StatusInternalServerError, "internal_error", "the catalog could not be read")
 		return
 	}
 	response.WriteJSON(writer, http.StatusOK, schemasResponse{Schemas: schemas})
 }
 
 func (handler *Handler) tables(writer http.ResponseWriter, request *http.Request) {
-	tables, err := handler.reader.Tables(request.Context(), request.PathValue("schema"))
+	schema := request.PathValue("schema")
+	tables, err := handler.reader.Tables(request.Context(), schema)
 	switch {
 	case errors.Is(err, ErrSchemaNotFound):
-		response.WriteError(writer, http.StatusNotFound, "not_found", "no schema with this name")
+		refusal := response.Error{Error: "not_found", Reason: "unknown_schema", Message: fmt.Sprintf("no schema %q", schema), Parameter: "schema"}
+		// The list only helps: without it the answer is still right.
+		schemas, listErr := handler.reader.Schemas(request.Context())
+		if listErr != nil {
+			slog.WarnContext(request.Context(), "schemas not listed for a not found error", "error", listErr)
+		} else {
+			refusal.Expected = schemas
+		}
+		response.WriteJSON(writer, http.StatusNotFound, refusal)
 	case err != nil:
 		slog.ErrorContext(request.Context(), "tables not read", "error", err)
-		response.WriteError(writer, http.StatusInternalServerError, "internal", "the catalog could not be read")
+		response.WriteError(writer, http.StatusInternalServerError, "internal_error", "the catalog could not be read")
 	default:
 		response.WriteJSON(writer, http.StatusOK, tablesResponse{Tables: tables})
 	}

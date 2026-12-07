@@ -36,3 +36,33 @@ func TestRequireServiceRoleLetsOnlyServiceRoleThrough(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusalsSayWhichKeyIsNeeded(t *testing.T) {
+	tests := []struct {
+		name     string
+		role     string
+		expected string
+	}{
+		{
+			name: "anonymous", role: "anon",
+			expected: `{"error":"forbidden","reason":"role_not_allowed","message":"the meta API needs the service_role key","parameter":"apikey","expected":["service_role"]}`,
+		},
+		{
+			name: "not through the gateway", role: "",
+			expected: `{"error":"missing_identity","message":"requests must come through the gateway"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/schemas", nil)
+			if test.role != "" {
+				request.Header.Set(identity.RoleHeader, test.role)
+			}
+			recorder := httptest.NewRecorder()
+
+			identity.RequireServiceRole(http.NotFoundHandler()).ServeHTTP(recorder, request)
+
+			assert.JSONEq(t, test.expected, recorder.Body.String())
+		})
+	}
+}

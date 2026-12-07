@@ -25,10 +25,16 @@ type Result struct {
 
 // QueryError is an error Postgres reported for the script, such as a syntax error.
 type QueryError struct {
-	Code    string `json:"code"`
+	Code string `json:"code"`
+	// Reason is the condition name of Code, such as unique_violation (decision 0016).
+	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message"`
-	Detail  string `json:"detail,omitempty"`
-	Hint    string `json:"hint,omitempty"`
+	// Detail is sent as is: only the service_role key reaches meta, and it sees every row.
+	Detail     string `json:"detail,omitempty"`
+	Hint       string `json:"hint,omitempty"`
+	Table      string `json:"table,omitempty"`
+	Column     string `json:"column,omitempty"`
+	Constraint string `json:"constraint,omitempty"`
 	// Position is the 1-based character where the error was found, 0 when unknown.
 	Position int32 `json:"position,omitempty"`
 }
