@@ -1,33 +1,33 @@
 # baseveo-meta
 
-Service Go de Baseveo : catalogue et SQL pour Studio, réservé à la clé `service_role`. API et configuration dans `README.md`.
+Baseveo Go service: catalog and SQL for Studio, restricted to the `service_role` key. API and configuration in `README.md`.
 
-## Commandes
+## Commands
 
-- `make test` : tests unitaires (`go test -race ./...`), sans base de données
-- `make test-integration` : catalogue et scripts sur un vrai Postgres ; demande `BASEVEO_META_TEST_DATABASE_URL` vers une base jetable, en superutilisateur
-- `make lint` : golangci-lint v2, fichiers `integration` compris
-- `make check` : lint, tests unitaires et compilation, à lancer avant de rendre une modification
-- CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint, `make test build`, puis `make test-integration` sur un Postgres 18 jetable
-- Release (`.github/workflows/release.yml`, à chaque tag `v*.*.*`) : image amd64 et arm64 poussée sur `ghcr.io/baseveo/baseveo-meta`, voir `baseveo-docs/releasing.md`
+- `make test`: unit tests (`go test -race ./...`), without a database
+- `make test-integration`: catalog and scripts on a real Postgres; requires `BASEVEO_META_TEST_DATABASE_URL` pointing to a throwaway database, as a superuser
+- `make lint`: golangci-lint v2, `integration` files included
+- `make check`: lint, unit tests and build, to run before handing in a change
+- CI (`.github/workflows/check.yml`, on every push to `main` and every pull request): lint, `make test build`, then `make test-integration` on a throwaway Postgres 18
+- Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): amd64 and arm64 image pushed to `ghcr.io/baseveo/baseveo-meta`, see `baseveo-docs/releasing.md`
 
 ## Structure
 
-- `internal/catalog` : types du catalogue, interface `Reader`, handler HTTP, lecture dans `pg_catalog` (`postgres.go`)
-- `internal/sqlrunner` : types des résultats, interface `Runner`, handler HTTP, exécution des scripts (`postgres.go`), noms des conditions Postgres (`conditions.go`)
-- `internal/identity` : refuse tout rôle autre que `service_role`
-- `internal/response` : corps JSON et erreurs communs (décision 0016), 404 et 405 en JSON (`WithJSONErrors`)
-- `internal/config` : variables d'environnement
+- `internal/catalog`: catalog types, `Reader` interface, HTTP handler, reading from `pg_catalog` (`postgres.go`)
+- `internal/sqlrunner`: result types, `Runner` interface, HTTP handler, running scripts (`postgres.go`), Postgres condition names (`conditions.go`)
+- `internal/identity`: refuses any role other than `service_role`
+- `internal/response`: shared JSON bodies and errors (decision 0016), 404 and 405 as JSON (`WithJSONErrors`)
+- `internal/config`: environment variables
 
-## Règles de sécurité à ne pas casser
+## Security rules not to break
 
-- Chaque route passe par `identity.RequireServiceRole`, même si le gateway filtre déjà `/meta/v1`.
-- Un script a sa propre connexion, fermée après lui : jamais de script sur une connexion du pool, qui garderait ses `SET` et transactions ouvertes.
-- `search_path` fixé au schéma exposé à chaque connexion de script.
-- Les erreurs internes (connexion, catalogue) sont journalisées, jamais renvoyées telles quelles au client ; seules les erreurs Postgres d'un script le sont.
+- Every route goes through `identity.RequireServiceRole`, even though the gateway already filters `/meta/v1`.
+- A script has its own connection, closed after it: never a script on a pool connection, which would keep its `SET` and open transactions.
+- `search_path` set to the exposed schema on each script connection.
+- Internal errors (connection, catalog) are logged, never returned as is to the client; only a script's Postgres errors are.
 
 ## Conventions
 
-- Imports groupés stdlib, externes, puis `github.com/baseveo`. Tests table-driven avec testify, Arrange-Act-Assert.
-- `github.com/baseveo/baseveo-go` (seulement `gatewayauth`) est vendorisé dans `vendor/` : après un nouveau tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
-- Toutes les routes sauf `GET /healthz` s'enregistrent sur le mux `api`, enveloppé par `gatewayauth` (baseveo-go) : rien d'autre sur le mux racine, sinon la route accepte des en-têtes d'identité de n'importe qui.
+- Imports grouped as stdlib, external, then `github.com/baseveo`. Table-driven tests with testify, Arrange-Act-Assert.
+- `github.com/baseveo/baseveo-go` (only `gatewayauth`) is vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
+- Every route except `GET /healthz` registers on the `api` mux, wrapped by `gatewayauth` (baseveo-go): nothing else on the root mux, otherwise the route accepts identity headers from anyone.

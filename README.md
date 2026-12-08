@@ -1,20 +1,20 @@
 # baseveo-meta
 
-Catalogue et SQL d'un projet Baseveo, pour Studio : liste des schémas, des tables et vues avec leurs colonnes, et exécution de scripts SQL.
+Catalog and SQL of a Baseveo project, for Studio: list of schemas, of tables and views with their columns, and running SQL scripts.
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de conception : `baseveo-docs/decisions/0010-meta-et-studio.md`.
+Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`. Design choices: `baseveo-docs/decisions/0010-meta-and-studio.md`.
 
 ## API
 
-Le gateway publie le service sous `/meta/v1`, retire ce préfixe et n'y laisse passer que la clé `service_role`, sans jeton utilisateur. Le service revérifie `X-Baseveo-Role` : absent, 401 `missing_identity` ; autre que `service_role`, 403 `forbidden`.
+The gateway publishes the service under `/meta/v1`, removes this prefix and only lets the `service_role` key through, without a user token. The service checks `X-Baseveo-Role` again: absent, 401 `missing_identity`; anything other than `service_role`, 403 `forbidden`.
 
-| Méthode | Effet |
+| Method | Effect |
 | --- | --- |
-| `GET /schemas` | schémas de la base, sans `pg_*` ni `information_schema` |
-| `GET /schemas/{schema}/tables` | tables et vues du schéma : type, RLS activée, lignes estimées, clé primaire, colonnes (type, nullable, défaut, identité, générée) ; 404 `not_found` si le schéma n'existe pas |
-| `POST /query` | exécute `{"query": "..."}` et renvoie un résultat par instruction |
+| `GET /schemas` | the database's schemas, without `pg_*` or `information_schema` |
+| `GET /schemas/{schema}/tables` | the schema's tables and views: kind, RLS enabled, estimated rows, primary key, columns (type, nullable, default, identity, generated); 404 `not_found` if the schema does not exist |
+| `POST /query` | runs `{"query": "..."}` and returns one result per statement |
 
-Réponse de `POST /query` :
+`POST /query` response:
 
 ```json
 {"results": [
@@ -23,49 +23,49 @@ Réponse de `POST /query` :
 ]}
 ```
 
-Les valeurs sont du texte, comme Postgres les affiche, ou `null`. Au-delà de `MAX_ROWS` lignes, la suite est lue mais pas renvoyée, et `truncated` vaut `true`.
+Values are text, as Postgres displays them, or `null`. Beyond `MAX_ROWS` rows, the rest is read but not returned, and `truncated` is `true`.
 
-### Erreurs
+### Errors
 
-Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatifs qui n'apparaissent que s'ils ont une valeur : `reason` (cas précis), `parameter` (champ du corps ou segment du chemin en cause, ou `body`), `position` et `expected` (valeurs acceptées).
+Format of decision 0016: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (body field or path segment involved, or `body`), `position` and `expected` (accepted values).
 
-| `error` | Statut | Champs |
+| `error` | Status | Fields |
 | --- | --- | --- |
-| `query_failed` | 400 | erreur de Postgres : `code` (SQLSTATE), `reason` (nom de la condition, comme `undefined_column`, ou de sa classe), `detail`, `hint`, `table`, `column`, `constraint`, `position` (caractère du script, à partir de 1). `detail` est envoyé tel quel : seule la clé `service_role` atteint meta |
-| `statement_timeout` | 503 | mêmes champs, `reason` = `query_canceled` |
-| `invalid_query` | 400 | `reason` : `invalid_json` (avec `position` dans le corps), `unknown_field` (avec `expected` et `suggestion`), `invalid_field_type`, `empty_query` ; 413 avec `reason` = `body_too_large` pour un corps au-delà de 1 Mio |
+| `query_failed` | 400 | Postgres error: `code` (SQLSTATE), `reason` (name of the condition, such as `undefined_column`, or of its class), `detail`, `hint`, `table`, `column`, `constraint`, `position` (character in the script, starting at 1). `detail` is sent as is: only the `service_role` key reaches meta |
+| `statement_timeout` | 503 | same fields, `reason` = `query_canceled` |
+| `invalid_query` | 400 | `reason`: `invalid_json` (with `position` in the body), `unknown_field` (with `expected` and `suggestion`), `invalid_field_type`, `empty_query`; 413 with `reason` = `body_too_large` for a body over 1 MiB |
 | `database_unavailable` | 503 | |
-| `not_found` | 404 | `unknown_schema` (schémas existants dans `expected`), `unknown_route` |
-| `method_not_allowed` | 405 | méthodes acceptées dans `expected` et `Allow` |
+| `not_found` | 404 | `unknown_schema` (existing schemas in `expected`), `unknown_route` |
+| `method_not_allowed` | 405 | accepted methods in `expected` and `Allow` |
 | `missing_identity` | 401 | |
 | `forbidden` | 403 | `role_not_allowed` |
-| `internal_error` | 500 | catalogue illisible ; le détail reste dans les logs |
+| `internal_error` | 500 | unreadable catalog; the details stay in the logs |
 
-### Exécution des scripts
+### Running scripts
 
-- **Avec l'utilisateur de `DATABASE_URL`**, propriétaire de la base : la RLS ne s'applique pas et tout est modifiable. La clé `service_role` donne donc le contrôle complet de la base.
-- **Une connexion par script**, fermée ensuite : `SET`, transaction laissée ouverte ou table temporaire ne touchent pas le script suivant.
-- **Une transaction par script** : une erreur annule tout le script, sauf s'il contient ses propres `BEGIN` et `COMMIT`.
-- **`search_path` = `DB_SCHEMA`** : `CREATE TABLE todos` crée `public.todos`, et pas une table dans un schéma homonyme de l'utilisateur.
+- **As the `DATABASE_URL` user**, owner of the database: RLS does not apply and everything can be changed. The `service_role` key therefore gives full control of the database.
+- **One connection per script**, closed afterwards: `SET`, a transaction left open or a temporary table do not affect the next script.
+- **One transaction per script**: an error rolls back the whole script, unless it contains its own `BEGIN` and `COMMIT`.
+- **`search_path` = `DB_SCHEMA`**: `CREATE TABLE todos` creates `public.todos`, not a table in a schema named after the user.
 
 ## Configuration
 
-| Variable | Défaut | Rôle |
+| Variable | Default | Role |
 | --- | --- | --- |
-| `DATABASE_URL` | obligatoire | Connexion à la base, avec l'utilisateur qui exécutera les scripts |
-| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
-| `DB_SCHEMA` | `public` | Schéma où arrivent les noms sans schéma ; celui que rest expose |
-| `MAX_ROWS` | `1000` | Lignes renvoyées au plus par instruction |
-| `STATEMENT_TIMEOUT` | `30s` | Durée maximum d'une instruction |
-| `PORT` | `8005` | Port d'écoute |
+| `DATABASE_URL` | required | Database connection, with the user that will run the scripts |
+| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
+| `DB_SCHEMA` | `public` | Schema where names without a schema land; the one rest exposes |
+| `MAX_ROWS` | `1000` | Maximum rows returned per statement |
+| `STATEMENT_TIMEOUT` | `30s` | Maximum duration of a statement |
+| `PORT` | `8005` | Listening port |
 
-## Vérifier
+## Checking
 
 ```bash
 make check
 ```
 
-Tests d'intégration, sur un Postgres jetable et en superutilisateur (ils suppriment et recréent le schéma `meta_integration`) :
+Integration tests, on a throwaway Postgres and as a superuser (they drop and recreate the `meta_integration` schema):
 
 ```bash
 docker run -d --rm --name baseveo-meta-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55475:5432 postgres:18
@@ -73,11 +73,11 @@ BASEVEO_META_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55475/postgre
 docker stop baseveo-meta-test-db
 ```
 
-## Pas encore fait
+## Not done yet
 
-- Annulation d'une requête longue depuis Studio, historique des scripts.
-- Fonctions, types, index, politiques et rôles dans le catalogue.
+- Cancelling a long query from Studio, script history.
+- Functions, types, indexes, policies and roles in the catalog.
 
-## Licence
+## License
 
-Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.
