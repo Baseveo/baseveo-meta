@@ -2,7 +2,7 @@
 
 Catalog and SQL of a Baseveo project, for Studio: list of schemas, of tables and views with their columns, and running SQL scripts.
 
-Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`. Design choices: `baseveo-docs/decisions/0010-meta-and-studio.md`.
+Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
 ## API
 
@@ -27,7 +27,7 @@ Values are text, as Postgres displays them, or `null`. Beyond `MAX_ROWS` rows, t
 
 ### Errors
 
-Format of decision 0016: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (body field or path segment involved, or `body`), `position` and `expected` (accepted values).
+Error format: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (body field or path segment involved, or `body`), `position` and `expected` (accepted values).
 
 | `error` | Status | Fields |
 | --- | --- | --- |
@@ -80,4 +80,4 @@ docker stop baseveo-meta-test-db
 
 ## License
 
-Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see [CONTRIBUTING.md](https://github.com/Baseveo/.github/blob/main/CONTRIBUTING.md).
