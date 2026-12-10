@@ -59,6 +59,8 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `STATEMENT_TIMEOUT` | `30s` | Maximum duration of a statement |
 | `PORT` | `8005` | Listening port |
 
+`GET /healthz` answers without the gateway secret: `{"service":"meta","status":"ok","version"}`, the version being the release tag, or `dev` for a local build. Through the gateway: `GET /meta/v1/healthz` with the `service_role` key.
+
 ## Checking
 
 ```bash
