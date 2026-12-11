@@ -51,6 +51,10 @@ func (queryError *QueryError) TimedOut() bool {
 	return queryError.Code == queryCanceledCode
 }
 
+// ErrCancelled reports a script stopped because its caller went away, such as Studio's Cancel
+// button closing the request.
+var ErrCancelled = errors.New("script cancelled")
+
 // ErrEmptyScript reports a script with nothing to run.
 var ErrEmptyScript = errors.New("empty script")
 

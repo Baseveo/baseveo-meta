@@ -12,6 +12,9 @@ import (
 // bodyDecoder reads the request, whose script is capped at 1 MiB.
 var bodyDecoder = httperror.BodyDecoder{ErrorCode: "invalid_query", MaxBytes: 1 << 20}
 
+// statusClientClosedRequest is the status nginx made common for a request its client gave up on.
+const statusClientClosedRequest = 499
+
 // Handler serves the SQL API.
 type Handler struct {
 	runner Runner
@@ -53,6 +56,10 @@ func (handler *Handler) query(writer http.ResponseWriter, request *http.Request)
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "invalid_query", Reason: "empty_query", Message: "the query is empty", Parameter: "query",
 		})
+	case errors.Is(err, ErrCancelled):
+		// Nobody reads this answer; 499 (client closed request) tells the access logs why it ended.
+		slog.InfoContext(request.Context(), "script cancelled by the client")
+		response.WriteError(writer, statusClientClosedRequest, "query_cancelled", "the query was cancelled")
 	case errors.As(err, &queryError) && queryError.TimedOut():
 		response.WriteJSON(writer, http.StatusServiceUnavailable, queryErrorResponse{Error: "statement_timeout", QueryError: *queryError})
 	case errors.As(err, &queryError):

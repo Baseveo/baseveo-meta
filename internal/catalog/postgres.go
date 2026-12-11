@@ -54,6 +54,38 @@ LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 WHERE n.nspname = $1 AND c.relkind IN ` + relationKinds + ` AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`
 
+// foreignKeysQuery lists the foreign keys of the schema's tables, columns in key order.
+const foreignKeysQuery = `
+SELECT c.relname, k.conname, rn.nspname, r.relname,
+       array(SELECT a.attname FROM unnest(k.conkey) WITH ORDINALITY AS key(attnum, position)
+             JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = key.attnum ORDER BY key.position)::text[],
+       array(SELECT a.attname FROM unnest(k.confkey) WITH ORDINALITY AS key(attnum, position)
+             JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = key.attnum ORDER BY key.position)::text[]
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class r ON r.oid = k.confrelid
+JOIN pg_namespace rn ON rn.oid = r.relnamespace
+WHERE k.contype = 'f' AND n.nspname = $1
+ORDER BY c.relname, k.conname`
+
+// policiesQuery reads pg_policy rather than the pg_policies view, to get the roles as an array
+// and "public" for a policy that applies to every role.
+const policiesQuery = `
+SELECT c.relname, p.polname,
+       CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' ELSE 'ALL' END,
+       p.polpermissive,
+       CASE WHEN p.polroles = '{0}' THEN ARRAY['public']::text[]
+            ELSE coalesce((SELECT array_agg(r.rolname::text ORDER BY r.rolname) FROM pg_roles r WHERE r.oid = ANY (p.polroles)), '{}')
+       END,
+       pg_get_expr(p.polqual, p.polrelid),
+       pg_get_expr(p.polwithcheck, p.polrelid)
+FROM pg_policy p
+JOIN pg_class c ON c.oid = p.polrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1
+ORDER BY c.relname, p.polname`
+
 // Schemas implements Reader.
 func (postgres *Postgres) Schemas(ctx context.Context) ([]string, error) {
 	rows, err := postgres.pool.Query(ctx, schemasQuery)
@@ -72,12 +104,8 @@ func (postgres *Postgres) Schemas(ctx context.Context) ([]string, error) {
 func (postgres *Postgres) Tables(ctx context.Context, schema string) ([]Table, error) {
 	var tables []Table
 	err := pgx.BeginTxFunc(ctx, postgres.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(transaction pgx.Tx) error {
-		var exists bool
-		if err := transaction.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", schema).Scan(&exists); err != nil {
-			return fmt.Errorf("look up schema: %w", err)
-		}
-		if !exists {
-			return ErrSchemaNotFound
+		if err := requireSchema(ctx, transaction, schema); err != nil {
+			return err
 		}
 
 		var err error
@@ -85,12 +113,54 @@ func (postgres *Postgres) Tables(ctx context.Context, schema string) ([]Table, e
 		if err != nil {
 			return err
 		}
-		return addColumns(ctx, transaction, schema, tables)
+		if err := addColumns(ctx, transaction, schema, tables); err != nil {
+			return err
+		}
+		return addForeignKeys(ctx, transaction, schema, tables)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return tables, nil
+}
+
+// Policies implements Reader.
+func (postgres *Postgres) Policies(ctx context.Context, schema string) ([]Policy, error) {
+	var policies []Policy
+	err := pgx.BeginTxFunc(ctx, postgres.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
+		if err := requireSchema(ctx, transaction, schema); err != nil {
+			return err
+		}
+		rows, err := transaction.Query(ctx, policiesQuery, schema)
+		if err != nil {
+			return fmt.Errorf("query policies: %w", err)
+		}
+		policies, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Policy, error) {
+			var policy Policy
+			err := row.Scan(&policy.Table, &policy.Name, &policy.Command, &policy.Permissive, &policy.Roles, &policy.Using, &policy.WithCheck)
+			return policy, err
+		})
+		if err != nil {
+			return fmt.Errorf("read policies: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return policies, nil
+}
+
+// requireSchema fails with ErrSchemaNotFound when schema does not exist.
+func requireSchema(ctx context.Context, transaction pgx.Tx, schema string) error {
+	var exists bool
+	if err := transaction.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", schema).Scan(&exists); err != nil {
+		return fmt.Errorf("look up schema: %w", err)
+	}
+	if !exists {
+		return ErrSchemaNotFound
+	}
+	return nil
 }
 
 func readTables(ctx context.Context, transaction pgx.Tx, schema string) ([]Table, error) {
@@ -99,7 +169,7 @@ func readTables(ctx context.Context, transaction pgx.Tx, schema string) ([]Table
 		return nil, fmt.Errorf("query tables: %w", err)
 	}
 	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Table, error) {
-		table := Table{Columns: []Column{}}
+		table := Table{Columns: []Column{}, ForeignKeys: []ForeignKey{}}
 		err := row.Scan(&table.Name, &table.Kind, &table.RowLevelSecurity, &table.EstimatedRows, &table.PrimaryKey)
 		return table, err
 	})
@@ -132,6 +202,33 @@ func addColumns(ctx context.Context, transaction pgx.Tx, schema string, tables [
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read columns: %w", err)
+	}
+	return nil
+}
+
+func addForeignKeys(ctx context.Context, transaction pgx.Tx, schema string, tables []Table) error {
+	byName := make(map[string]*Table, len(tables))
+	for index := range tables {
+		byName[tables[index].Name] = &tables[index]
+	}
+
+	rows, err := transaction.Query(ctx, foreignKeysQuery, schema)
+	if err != nil {
+		return fmt.Errorf("query foreign keys: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tableName string
+		var key ForeignKey
+		if err := rows.Scan(&tableName, &key.Name, &key.ReferencedSchema, &key.ReferencedTable, &key.Columns, &key.ReferencedColumns); err != nil {
+			return fmt.Errorf("read foreign key: %w", err)
+		}
+		if table, found := byName[tableName]; found {
+			table.ForeignKeys = append(table.ForeignKeys, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read foreign keys: %w", err)
 	}
 	return nil
 }

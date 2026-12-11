@@ -1,6 +1,6 @@
 # baseveo-meta
 
-Catalog and SQL of a Baseveo project, for Studio: list of schemas, of tables and views with their columns, and running SQL scripts.
+Catalog and SQL of a Baseveo project, for Studio: list of schemas, of tables and views with their columns, of row level security policies, and running SQL scripts.
 
 Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
@@ -11,7 +11,8 @@ The gateway publishes the service under `/meta/v1`, removes this prefix and only
 | Method | Effect |
 | --- | --- |
 | `GET /schemas` | the database's schemas, without `pg_*` or `information_schema` |
-| `GET /schemas/{schema}/tables` | the schema's tables and views: kind, RLS enabled, estimated rows, primary key, columns (type, nullable, default, identity, generated); 404 `not_found` if the schema does not exist |
+| `GET /schemas/{schema}/tables` | the schema's tables and views: kind, RLS enabled, estimated rows, primary key, columns (type, nullable, default, identity, generated), foreign keys (name, columns, referenced schema, table and columns, in key order); 404 `not_found` if the schema does not exist |
+| `GET /schemas/{schema}/policies` | the row level security policies of the schema's tables: table, name, command (`ALL`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`), permissive, roles (`["public"]` for every role), `using` and `with_check` expressions or `null`; 404 `not_found` if the schema does not exist |
 | `POST /query` | runs `{"query": "..."}` and returns one result per statement |
 
 `POST /query` response:
@@ -33,6 +34,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | --- | --- | --- |
 | `query_failed` | 400 | Postgres error: `code` (SQLSTATE), `reason` (name of the condition, such as `undefined_column`, or of its class), `detail`, `hint`, `table`, `column`, `constraint`, `position` (character in the script, starting at 1). `detail` is sent as is: only the `service_role` key reaches meta |
 | `statement_timeout` | 503 | same fields, `reason` = `query_canceled` |
+| `query_cancelled` | 499 | the client closed its request: Postgres stops the script at once and rolls it back. This is how Studio's Cancel button works; nobody reads this answer, it marks the access logs |
 | `invalid_query` | 400 | `reason`: `invalid_json` (with `position` in the body), `unknown_field` (with `expected` and `suggestion`), `invalid_field_type`, `empty_query`; 413 with `reason` = `body_too_large` for a body over 1 MiB |
 | `database_unavailable` | 503 | |
 | `not_found` | 404 | `unknown_schema` (existing schemas in `expected`), `unknown_route` |
@@ -77,8 +79,7 @@ docker stop baseveo-meta-test-db
 
 ## Not done yet
 
-- Cancelling a long query from Studio, script history.
-- Functions, types, indexes, policies and roles in the catalog.
+- Functions, types, indexes and roles in the catalog.
 
 ## License
 

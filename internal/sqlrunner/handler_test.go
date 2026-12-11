@@ -3,6 +3,7 @@ package sqlrunner_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -84,4 +85,13 @@ func TestTheScriptRefusesBadRequests(t *testing.T) {
 			assert.Contains(t, recorder.Body.String(), `"error":"`+test.wantError+`"`)
 		})
 	}
+}
+
+func TestAScriptItsClientCancelledIsNotReportedAsATimeout(t *testing.T) {
+	runner := fakeRunner{err: fmt.Errorf("%w: %w", sqlrunner.ErrCancelled, context.Canceled)}
+
+	recorder := post(t, runner, `{"query":"SELECT pg_sleep(60)"}`)
+
+	assert.Equal(t, 499, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), `"error":"query_cancelled"`)
 }

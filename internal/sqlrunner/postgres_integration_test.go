@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -128,4 +129,23 @@ func TestALongStatementIsStoppedByTheTimeout(t *testing.T) {
 	var queryError *sqlrunner.QueryError
 	require.ErrorAs(t, err, &queryError)
 	assert.True(t, queryError.TimedOut())
+}
+
+func TestACancelledScriptStopsInPostgres(t *testing.T) {
+	runner := newRunner(t, time.Minute, 100)
+	monitor, err := pgx.Connect(context.Background(), os.Getenv("BASEVEO_META_TEST_DATABASE_URL"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, monitor.Close(context.Background())) })
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	_, err = runner.Run(ctx, "SELECT pg_sleep(30) AS meta_cancel_probe")
+
+	require.ErrorIs(t, err, sqlrunner.ErrCancelled)
+	assert.Eventually(t, func() bool {
+		var running int
+		scanErr := monitor.QueryRow(context.Background(),
+			"SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%meta_cancel_probe%' AND pid <> pg_backend_pid()").Scan(&running)
+		return scanErr == nil && running == 0
+	}, 2*time.Second, 50*time.Millisecond)
 }

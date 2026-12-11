@@ -55,6 +55,11 @@ func (postgres *Postgres) Run(ctx context.Context, script string) ([]Result, err
 	}()
 
 	results, err := postgres.read(connection, connection.PgConn().Exec(ctx, script))
+	if err != nil && ctx.Err() != nil {
+		// When ctx ends, pgx sends Postgres a cancel request, which stops the script at once and
+		// is answered with the same error as a timeout: the cause is the caller going away.
+		return nil, fmt.Errorf("%w: %w", ErrCancelled, ctx.Err())
+	}
 	var postgresError *pgconn.PgError
 	if errors.As(err, &postgresError) {
 		return nil, &QueryError{

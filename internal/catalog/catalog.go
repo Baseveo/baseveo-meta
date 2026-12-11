@@ -39,6 +39,34 @@ type Table struct {
 	EstimatedRows *int64   `json:"estimated_rows"`
 	PrimaryKey    []string `json:"primary_key"`
 	Columns       []Column `json:"columns"`
+	// ForeignKeys are the table's references to other tables, for Studio's schema view.
+	ForeignKeys []ForeignKey `json:"foreign_keys"`
+}
+
+// ForeignKey is a reference from columns of a table to the key of another table, maybe in
+// another schema (auth.users, for instance).
+type ForeignKey struct {
+	Name              string   `json:"name"`
+	Columns           []string `json:"columns"`
+	ReferencedSchema  string   `json:"referenced_schema"`
+	ReferencedTable   string   `json:"referenced_table"`
+	ReferencedColumns []string `json:"referenced_columns"`
+}
+
+// Policy is a row level security policy of a table.
+type Policy struct {
+	Table string `json:"table"`
+	Name  string `json:"name"`
+	// Command is ALL, SELECT, INSERT, UPDATE or DELETE.
+	Command string `json:"command"`
+	// Permissive policies are combined with OR, restrictive ones with AND.
+	Permissive bool `json:"permissive"`
+	// Roles the policy applies to; ["public"] means every role.
+	Roles []string `json:"roles"`
+	// Using is the expression that selects the rows a command sees, nil without one.
+	Using *string `json:"using"`
+	// WithCheck is the expression new and changed rows must satisfy, nil without one.
+	WithCheck *string `json:"with_check"`
 }
 
 // Reader reads the catalog.
@@ -47,4 +75,6 @@ type Reader interface {
 	Schemas(ctx context.Context) ([]string, error)
 	// Tables lists the tables and views of schema, or fails with ErrSchemaNotFound.
 	Tables(ctx context.Context, schema string) ([]Table, error)
+	// Policies lists the policies of the tables of schema, or fails with ErrSchemaNotFound.
+	Policies(ctx context.Context, schema string) ([]Policy, error)
 }
