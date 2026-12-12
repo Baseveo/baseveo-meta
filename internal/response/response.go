@@ -21,7 +21,7 @@ func WriteJSON(writer http.ResponseWriter, status int, value any) {
 	}
 }
 
-// WriteError sends an error body of decision 0016 with only a code and a message.
+// WriteError sends an error body in the shared format with only a code and a message.
 func WriteError(writer http.ResponseWriter, status int, code, message string) {
 	httperror.Write(writer, status, httperror.Response{Error: code, Message: message})
 }
