@@ -77,9 +77,9 @@ BASEVEO_META_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55475/postgre
 docker stop baseveo-meta-test-db
 ```
 
-## Not done yet
+## Planned work
 
-- Functions, types, indexes and roles in the catalog.
+What is planned, and the known gaps, are described in the [issues of this repository](https://github.com/Baseveo/baseveo-meta/issues). This README describes only what exists.
 
 ## License
 
