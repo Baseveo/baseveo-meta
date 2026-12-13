@@ -61,7 +61,12 @@ func TestTablesComeWithTheirColumns(t *testing.T) {
 		ForeignKeys: []catalog.ForeignKey{{
 			Name: "todos_owner_fkey", Columns: []string{"owner"},
 			ReferencedSchema: "auth", ReferencedTable: "users", ReferencedColumns: []string{"id"},
+			OnUpdate: "no action", OnDelete: "cascade",
 		}},
+		UniqueConstraints: []catalog.UniqueConstraint{{Name: "todos_owner_title_key", Columns: []string{"owner", "title"}}},
+		CheckConstraints:  []catalog.CheckConstraint{{Name: "todos_price_check", Expression: "(price > 0)"}},
+		Constraints:       []catalog.Constraint{{Name: "todos_pkey", Type: "primary_key", Definition: "PRIMARY KEY (id)"}},
+		Realtime:          true,
 	}}}
 
 	recorder := serve(t, reader, "/schemas/public/tables")
@@ -69,7 +74,11 @@ func TestTablesComeWithTheirColumns(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.JSONEq(t, `{"tables":[{"name":"todos","kind":"table","row_level_security":false,"estimated_rows":null,
 		"primary_key":["id"],"columns":[{"name":"id","type":"bigint","nullable":false,"default":null,"identity":true,"generated":false}],
-		"foreign_keys":[{"name":"todos_owner_fkey","columns":["owner"],"referenced_schema":"auth","referenced_table":"users","referenced_columns":["id"]}]}]}`,
+		"foreign_keys":[{"name":"todos_owner_fkey","columns":["owner"],"referenced_schema":"auth","referenced_table":"users","referenced_columns":["id"],
+			"on_update":"no action","on_delete":"cascade"}],
+		"unique_constraints":[{"name":"todos_owner_title_key","columns":["owner","title"]}],
+		"check_constraints":[{"name":"todos_price_check","expression":"(price > 0)"}],
+		"constraints":[{"name":"todos_pkey","type":"primary_key","definition":"PRIMARY KEY (id)"}],"realtime":true}]}`,
 		recorder.Body.String())
 }
 

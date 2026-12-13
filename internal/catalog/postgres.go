@@ -60,7 +60,8 @@ SELECT c.relname, k.conname, rn.nspname, r.relname,
        array(SELECT a.attname FROM unnest(k.conkey) WITH ORDINALITY AS key(attnum, position)
              JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = key.attnum ORDER BY key.position)::text[],
        array(SELECT a.attname FROM unnest(k.confkey) WITH ORDINALITY AS key(attnum, position)
-             JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = key.attnum ORDER BY key.position)::text[]
+             JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = key.attnum ORDER BY key.position)::text[],
+       k.confupdtype::text, k.confdeltype::text
 FROM pg_constraint k
 JOIN pg_class c ON c.oid = k.conrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -68,6 +69,45 @@ JOIN pg_class r ON r.oid = k.confrelid
 JOIN pg_namespace rn ON rn.oid = r.relnamespace
 WHERE k.contype = 'f' AND n.nspname = $1
 ORDER BY c.relname, k.conname`
+
+// uniqueConstraintsQuery lists the unique constraints of the schema's tables, columns in key order.
+const uniqueConstraintsQuery = `
+SELECT c.relname, k.conname,
+       array(SELECT a.attname FROM unnest(k.conkey) WITH ORDINALITY AS key(attnum, position)
+             JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = key.attnum ORDER BY key.position)::text[]
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE k.contype = 'u' AND n.nspname = $1
+ORDER BY c.relname, k.conname`
+
+// checkConstraintsQuery reads the expression itself rather than pg_get_constraintdef, which
+// wraps it in CHECK (...) and may add NO INHERIT or NOT VALID.
+const checkConstraintsQuery = `
+SELECT c.relname, k.conname, pg_get_expr(k.conbin, k.conrelid)
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE k.contype = 'c' AND n.nspname = $1
+ORDER BY c.relname, k.conname`
+
+// constraintsQuery lists the constraints of the schema's tables. NOT NULL constraints are left
+// out: the columns say it. So are constraint triggers.
+const constraintsQuery = `
+SELECT c.relname, k.conname,
+       CASE k.contype WHEN 'p' THEN 'primary_key' WHEN 'f' THEN 'foreign_key' WHEN 'u' THEN 'unique' WHEN 'c' THEN 'check' ELSE 'exclusion' END,
+       pg_get_constraintdef(k.oid)
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE k.contype IN ('p', 'f', 'u', 'c', 'x') AND n.nspname = $1
+ORDER BY c.relname, k.conname`
+
+// realtimeTablesQuery lists the schema's tables that baseveo-realtime broadcasts; none when the
+// publication does not exist.
+const realtimeTablesQuery = `
+SELECT tablename FROM pg_publication_tables
+WHERE pubname = 'baseveo_realtime' AND schemaname = $1`
 
 // policiesQuery reads pg_policy rather than the pg_policies view, to get the roles as an array
 // and "public" for a policy that applies to every role.
@@ -99,7 +139,7 @@ func (postgres *Postgres) Schemas(ctx context.Context) ([]string, error) {
 	return schemas, nil
 }
 
-// Tables implements Reader. Both catalog queries run in one read-only transaction, so a table
+// Tables implements Reader. The catalog queries run in one read-only transaction, so a table
 // created in between cannot appear without its columns.
 func (postgres *Postgres) Tables(ctx context.Context, schema string) ([]Table, error) {
 	var tables []Table
@@ -113,10 +153,20 @@ func (postgres *Postgres) Tables(ctx context.Context, schema string) ([]Table, e
 		if err != nil {
 			return err
 		}
-		if err := addColumns(ctx, transaction, schema, tables); err != nil {
-			return err
+		byName := make(map[string]*Table, len(tables))
+		for index := range tables {
+			byName[tables[index].Name] = &tables[index]
 		}
-		return addForeignKeys(ctx, transaction, schema, tables)
+		for _, add := range []func(context.Context, pgx.Tx, string, map[string]*Table) error{
+			addColumns, addForeignKeys, addUniqueConstraints, addCheckConstraints, markRealtime,
+			// Last: it changes the search_path of the transaction.
+			addConstraints,
+		} {
+			if err := add(ctx, transaction, schema, byName); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -169,7 +219,11 @@ func readTables(ctx context.Context, transaction pgx.Tx, schema string) ([]Table
 		return nil, fmt.Errorf("query tables: %w", err)
 	}
 	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Table, error) {
-		table := Table{Columns: []Column{}, ForeignKeys: []ForeignKey{}}
+		table := Table{
+			Columns: []Column{}, ForeignKeys: []ForeignKey{},
+			UniqueConstraints: []UniqueConstraint{}, CheckConstraints: []CheckConstraint{},
+			Constraints: []Constraint{},
+		}
 		err := row.Scan(&table.Name, &table.Kind, &table.RowLevelSecurity, &table.EstimatedRows, &table.PrimaryKey)
 		return table, err
 	})
@@ -179,12 +233,7 @@ func readTables(ctx context.Context, transaction pgx.Tx, schema string) ([]Table
 	return tables, nil
 }
 
-func addColumns(ctx context.Context, transaction pgx.Tx, schema string, tables []Table) error {
-	byName := make(map[string]*Table, len(tables))
-	for index := range tables {
-		byName[tables[index].Name] = &tables[index]
-	}
-
+func addColumns(ctx context.Context, transaction pgx.Tx, schema string, byName map[string]*Table) error {
 	rows, err := transaction.Query(ctx, columnsQuery, schema)
 	if err != nil {
 		return fmt.Errorf("query columns: %w", err)
@@ -206,12 +255,7 @@ func addColumns(ctx context.Context, transaction pgx.Tx, schema string, tables [
 	return nil
 }
 
-func addForeignKeys(ctx context.Context, transaction pgx.Tx, schema string, tables []Table) error {
-	byName := make(map[string]*Table, len(tables))
-	for index := range tables {
-		byName[tables[index].Name] = &tables[index]
-	}
-
+func addForeignKeys(ctx context.Context, transaction pgx.Tx, schema string, byName map[string]*Table) error {
 	rows, err := transaction.Query(ctx, foreignKeysQuery, schema)
 	if err != nil {
 		return fmt.Errorf("query foreign keys: %w", err)
@@ -220,8 +264,15 @@ func addForeignKeys(ctx context.Context, transaction pgx.Tx, schema string, tabl
 	for rows.Next() {
 		var tableName string
 		var key ForeignKey
-		if err := rows.Scan(&tableName, &key.Name, &key.ReferencedSchema, &key.ReferencedTable, &key.Columns, &key.ReferencedColumns); err != nil {
+		var onUpdate, onDelete string
+		if err := rows.Scan(&tableName, &key.Name, &key.ReferencedSchema, &key.ReferencedTable, &key.Columns, &key.ReferencedColumns, &onUpdate, &onDelete); err != nil {
 			return fmt.Errorf("read foreign key: %w", err)
+		}
+		if key.OnUpdate, err = keyAction(onUpdate); err != nil {
+			return fmt.Errorf("read foreign key %s: %w", key.Name, err)
+		}
+		if key.OnDelete, err = keyAction(onDelete); err != nil {
+			return fmt.Errorf("read foreign key %s: %w", key.Name, err)
 		}
 		if table, found := byName[tableName]; found {
 			table.ForeignKeys = append(table.ForeignKeys, key)
@@ -229,6 +280,103 @@ func addForeignKeys(ctx context.Context, transaction pgx.Tx, schema string, tabl
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read foreign keys: %w", err)
+	}
+	return nil
+}
+
+// keyAction names the action of a foreign key from its code in pg_constraint.
+func keyAction(code string) (string, error) {
+	switch code {
+	case "a":
+		return "no action", nil
+	case "r":
+		return "restrict", nil
+	case "c":
+		return "cascade", nil
+	case "n":
+		return "set null", nil
+	case "d":
+		return "set default", nil
+	}
+	return "", fmt.Errorf("unknown action %q", code)
+}
+
+func addUniqueConstraints(ctx context.Context, transaction pgx.Tx, schema string, byName map[string]*Table) error {
+	rows, err := transaction.Query(ctx, uniqueConstraintsQuery, schema)
+	if err != nil {
+		return fmt.Errorf("query unique constraints: %w", err)
+	}
+	var tableName string
+	var constraint UniqueConstraint
+	_, err = pgx.ForEachRow(rows, []any{&tableName, &constraint.Name, &constraint.Columns}, func() error {
+		if table, found := byName[tableName]; found {
+			table.UniqueConstraints = append(table.UniqueConstraints, constraint)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read unique constraints: %w", err)
+	}
+	return nil
+}
+
+func addCheckConstraints(ctx context.Context, transaction pgx.Tx, schema string, byName map[string]*Table) error {
+	rows, err := transaction.Query(ctx, checkConstraintsQuery, schema)
+	if err != nil {
+		return fmt.Errorf("query check constraints: %w", err)
+	}
+	var tableName string
+	var constraint CheckConstraint
+	_, err = pgx.ForEachRow(rows, []any{&tableName, &constraint.Name, &constraint.Expression}, func() error {
+		if table, found := byName[tableName]; found {
+			table.CheckConstraints = append(table.CheckConstraints, constraint)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read check constraints: %w", err)
+	}
+	return nil
+}
+
+// addConstraints empties the search_path first: Postgres only writes the schema of a name that
+// the search_path does not reach, and a definition must mean the same wherever it runs.
+func addConstraints(ctx context.Context, transaction pgx.Tx, schema string, byName map[string]*Table) error {
+	if _, err := transaction.Exec(ctx, "SET LOCAL search_path = ''"); err != nil {
+		return fmt.Errorf("empty the search_path: %w", err)
+	}
+	rows, err := transaction.Query(ctx, constraintsQuery, schema)
+	if err != nil {
+		return fmt.Errorf("query constraints: %w", err)
+	}
+	var tableName string
+	var constraint Constraint
+	_, err = pgx.ForEachRow(rows, []any{&tableName, &constraint.Name, &constraint.Type, &constraint.Definition}, func() error {
+		if table, found := byName[tableName]; found {
+			table.Constraints = append(table.Constraints, constraint)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read constraints: %w", err)
+	}
+	return nil
+}
+
+func markRealtime(ctx context.Context, transaction pgx.Tx, schema string, byName map[string]*Table) error {
+	rows, err := transaction.Query(ctx, realtimeTablesQuery, schema)
+	if err != nil {
+		return fmt.Errorf("query realtime tables: %w", err)
+	}
+	var tableName string
+	_, err = pgx.ForEachRow(rows, []any{&tableName}, func() error {
+		if table, found := byName[tableName]; found {
+			table.Realtime = true
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read realtime tables: %w", err)
 	}
 	return nil
 }

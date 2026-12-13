@@ -16,7 +16,7 @@ Baseveo Go service: catalog and SQL for Studio, restricted to the `service_role`
 
 ## Structure
 
-- `internal/catalog`: catalog types (tables, columns, foreign keys, policies), `Reader` interface, HTTP handler, reading from `pg_catalog` (`postgres.go`)
+- `internal/catalog`: catalog types (tables, columns, constraints, policies), `Reader` interface, HTTP handler, reading from `pg_catalog` (`postgres.go`)
 - `internal/sqlrunner`: result types, `Runner` interface, HTTP handler, running scripts (`postgres.go`), Postgres condition names (`conditions.go`)
 - `internal/identity`: refuses any role other than `service_role`
 - `internal/response`: shared JSON bodies and errors, 404 and 405 as JSON (`WithJSONErrors`)

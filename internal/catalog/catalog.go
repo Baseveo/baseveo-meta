@@ -41,6 +41,14 @@ type Table struct {
 	Columns       []Column `json:"columns"`
 	// ForeignKeys are the table's references to other tables, for Studio's schema view.
 	ForeignKeys []ForeignKey `json:"foreign_keys"`
+	// UniqueConstraints leave out the primary key.
+	UniqueConstraints []UniqueConstraint `json:"unique_constraints"`
+	CheckConstraints  []CheckConstraint  `json:"check_constraints"`
+	// Constraints are the table's keys and conditions as Postgres writes them, the primary key
+	// and the options the other fields leave out included, to drop one and create it again.
+	Constraints []Constraint `json:"constraints"`
+	// Realtime tables are in the publication that baseveo-realtime broadcasts.
+	Realtime bool `json:"realtime"`
 }
 
 // ForeignKey is a reference from columns of a table to the key of another table, maybe in
@@ -51,6 +59,33 @@ type ForeignKey struct {
 	ReferencedSchema  string   `json:"referenced_schema"`
 	ReferencedTable   string   `json:"referenced_table"`
 	ReferencedColumns []string `json:"referenced_columns"`
+	// OnUpdate and OnDelete say what happens to the rows when the key they reference changes
+	// or goes away: no action, restrict, cascade, set null or set default.
+	OnUpdate string `json:"on_update"`
+	OnDelete string `json:"on_delete"`
+}
+
+// UniqueConstraint keeps the values of its columns, taken together, different in every row.
+type UniqueConstraint struct {
+	Name    string   `json:"name"`
+	Columns []string `json:"columns"`
+}
+
+// Constraint is a primary key, foreign key, unique, check or exclusion constraint.
+type Constraint struct {
+	Name string `json:"name"`
+	// Type is primary_key, foreign_key, unique, check or exclusion.
+	Type string `json:"type"`
+	// Definition is what follows ADD CONSTRAINT name in ALTER TABLE, with names outside
+	// pg_catalog qualified by their schema.
+	Definition string `json:"definition"`
+}
+
+// CheckConstraint is a condition every row must satisfy.
+type CheckConstraint struct {
+	Name string `json:"name"`
+	// Expression is the SQL inside CHECK (...), such as (price > 0).
+	Expression string `json:"expression"`
 }
 
 // Policy is a row level security policy of a table.
