@@ -59,8 +59,8 @@ func TestTablesDescribeColumnsKeysAndKinds(t *testing.T) {
 
 	assert.Empty(t, todos.ForeignKeys)
 	assert.Equal(t, []catalog.ForeignKey{
-		{Name: "tags_link", Columns: []string{"link_left", "link_right"}, ReferencedSchema: "meta_integration", ReferencedTable: "links", ReferencedColumns: []string{"left_id", "right_id"}},
-		{Name: "tags_todo_id_fkey", Columns: []string{"todo_id"}, ReferencedSchema: "meta_integration", ReferencedTable: "todos", ReferencedColumns: []string{"id"}},
+		{Name: "tags_link", Columns: []string{"link_left", "link_right"}, ReferencedSchema: "meta_integration", ReferencedTable: "links", ReferencedColumns: []string{"left_id", "right_id"}, OnUpdate: "no action", OnDelete: "no action"},
+		{Name: "tags_todo_id_fkey", Columns: []string{"todo_id"}, ReferencedSchema: "meta_integration", ReferencedTable: "todos", ReferencedColumns: []string{"id"}, OnUpdate: "no action", OnDelete: "no action"},
 	}, tags.ForeignKeys)
 
 	assert.Equal(t, []string{"right_id", "left_id"}, links.PrimaryKey)
@@ -76,6 +76,115 @@ func TestTablesDescribeColumnsKeysAndKinds(t *testing.T) {
 		{Name: "done", Type: "boolean", Nullable: true},
 		{Name: "shout", Type: "text", Nullable: true, Generated: true},
 	}, todos.Columns)
+}
+
+func TestTablesDescribeConstraintsAndRealtime(t *testing.T) {
+	pool := connect(t)
+	_, err := pool.Exec(context.Background(), `
+		DROP PUBLICATION IF EXISTS baseveo_realtime;
+		CREATE TABLE meta_integration.products (
+			id int PRIMARY KEY,
+			shop text, code text, price int,
+			todo_id bigint REFERENCES meta_integration.todos ON UPDATE SET NULL ON DELETE CASCADE,
+			CONSTRAINT z_code UNIQUE (code),
+			CONSTRAINT a_shop_code UNIQUE (shop, code),
+			CONSTRAINT z_price CHECK (price > 0),
+			CONSTRAINT a_code CHECK (code <> '') NO INHERIT
+		)`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := pool.Exec(context.Background(), "DROP PUBLICATION IF EXISTS baseveo_realtime")
+		assert.NoError(t, err)
+	})
+	reader := catalog.NewPostgres(pool)
+
+	before, err := reader.Tables(context.Background(), "meta_integration")
+	require.NoError(t, err)
+	_, err = pool.Exec(context.Background(), "CREATE PUBLICATION baseveo_realtime FOR TABLE meta_integration.products")
+	require.NoError(t, err)
+	after, err := reader.Tables(context.Background(), "meta_integration")
+	require.NoError(t, err)
+
+	for _, table := range before {
+		assert.False(t, table.Realtime, table.Name)
+	}
+	require.Len(t, after, 5)
+	openTodos, products, todos := after[1], after[2], after[4]
+	assert.True(t, products.Realtime)
+	assert.False(t, todos.Realtime)
+	assert.Equal(t, []catalog.UniqueConstraint{
+		{Name: "a_shop_code", Columns: []string{"shop", "code"}},
+		{Name: "z_code", Columns: []string{"code"}},
+	}, products.UniqueConstraints)
+	assert.Equal(t, []catalog.CheckConstraint{
+		{Name: "a_code", Expression: "(code <> ''::text)"},
+		{Name: "z_price", Expression: "(price > 0)"},
+	}, products.CheckConstraints)
+	require.Len(t, products.ForeignKeys, 1)
+	assert.Equal(t, "set null", products.ForeignKeys[0].OnUpdate)
+	assert.Equal(t, "cascade", products.ForeignKeys[0].OnDelete)
+
+	assert.Equal(t, catalog.KindView, openTodos.Kind)
+	assert.False(t, openTodos.Realtime)
+	assert.Equal(t, []catalog.UniqueConstraint{}, openTodos.UniqueConstraints)
+	assert.Equal(t, []catalog.CheckConstraint{}, openTodos.CheckConstraints)
+	assert.Equal(t, []catalog.Constraint{}, openTodos.Constraints)
+}
+
+// Studio changes a constraint by dropping it and creating it again: its definition must bring
+// back every option, whatever the search_path of the connection that read it.
+func TestConstraintDefinitionsKeepEveryOption(t *testing.T) {
+	pool := connect(t)
+	_, err := pool.Exec(context.Background(), `
+		CREATE TABLE meta_integration.bookings (
+			id int CONSTRAINT a_primary PRIMARY KEY DEFERRABLE,
+			room int, code text, during int4range, link_left int, link_right int
+		);
+		ALTER TABLE meta_integration.bookings
+			ADD CONSTRAINT b_unique UNIQUE NULLS NOT DISTINCT (room, code) INCLUDE (during),
+			ADD CONSTRAINT c_unique UNIQUE (code) DEFERRABLE INITIALLY DEFERRED,
+			ADD CONSTRAINT d_check CHECK (room > 0) NO INHERIT NOT VALID,
+			ADD CONSTRAINT e_check CHECK (room < 100) NOT ENFORCED,
+			ADD CONSTRAINT f_exclusion EXCLUDE USING gist (during WITH &&) WHERE (room > 0),
+			ADD CONSTRAINT g_foreign FOREIGN KEY (link_left, link_right) REFERENCES meta_integration.links (left_id, right_id) ON DELETE SET NULL (link_left),
+			ADD CONSTRAINT h_foreign FOREIGN KEY (link_left, link_right) REFERENCES meta_integration.links (left_id, right_id) MATCH FULL DEFERRABLE NOT VALID`)
+	require.NoError(t, err)
+	config := pool.Config()
+	config.ConnConfig.RuntimeParams["search_path"] = "meta_integration"
+	local, err := pgxpool.NewWithConfig(context.Background(), config)
+	require.NoError(t, err)
+	t.Cleanup(local.Close)
+	reader := catalog.NewPostgres(local)
+	bookings := func() catalog.Table {
+		tables, err := reader.Tables(context.Background(), "meta_integration")
+		require.NoError(t, err)
+		require.Equal(t, "bookings", tables[0].Name)
+		return tables[0]
+	}
+
+	before := bookings()
+	for _, constraint := range before.Constraints {
+		_, err := pool.Exec(context.Background(), "ALTER TABLE meta_integration.bookings DROP CONSTRAINT "+constraint.Name+
+			", ADD CONSTRAINT "+constraint.Name+" "+constraint.Definition)
+		require.NoError(t, err, constraint.Definition)
+	}
+	after := bookings()
+
+	assert.Equal(t, []catalog.Constraint{
+		{Name: "a_primary", Type: "primary_key", Definition: "PRIMARY KEY (id) DEFERRABLE"},
+		{Name: "b_unique", Type: "unique", Definition: "UNIQUE NULLS NOT DISTINCT (room, code) INCLUDE (during)"},
+		{Name: "c_unique", Type: "unique", Definition: "UNIQUE (code) DEFERRABLE INITIALLY DEFERRED"},
+		{Name: "d_check", Type: "check", Definition: "CHECK ((room > 0)) NO INHERIT NOT VALID"},
+		{Name: "e_check", Type: "check", Definition: "CHECK ((room < 100)) NOT ENFORCED"},
+		{Name: "f_exclusion", Type: "exclusion", Definition: "EXCLUDE USING gist (during WITH &&) WHERE ((room > 0))"},
+		{Name: "g_foreign", Type: "foreign_key", Definition: "FOREIGN KEY (link_left, link_right) REFERENCES meta_integration.links(left_id, right_id) ON DELETE SET NULL (link_left)"},
+		{Name: "h_foreign", Type: "foreign_key", Definition: "FOREIGN KEY (link_left, link_right) REFERENCES meta_integration.links(left_id, right_id) MATCH FULL DEFERRABLE NOT VALID"},
+	}, before.Constraints)
+	assert.Equal(t, before.Constraints, after.Constraints)
+	assert.Equal(t, []catalog.UniqueConstraint{
+		{Name: "b_unique", Columns: []string{"room", "code"}},
+		{Name: "c_unique", Columns: []string{"code"}},
+	}, before.UniqueConstraints)
 }
 
 func TestTablesOfAMissingSchemaFail(t *testing.T) {
