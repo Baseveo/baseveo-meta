@@ -13,9 +13,34 @@ The gateway publishes the service under `/meta/v1`, removes this prefix and only
 | `GET /schemas` | the database's schemas, without `pg_*` or `information_schema` |
 | `GET /schemas/{schema}/tables` | the schema's tables and views: kind, RLS enabled, estimated rows, primary key, columns (type, nullable, default, identity, generated), foreign keys (name, columns, referenced schema, table and columns, in key order, `on_update` and `on_delete`: `no action`, `restrict`, `cascade`, `set null` or `set default`), `unique_constraints` (name and columns in key order, without the primary key), `check_constraints` (name and `expression`, such as `(price > 0)`), `constraints` (every primary key, foreign key, unique, check and exclusion constraint: name, `type` as `primary_key`, `foreign_key`, `unique`, `check` or `exclusion`, and the complete `definition` to put after `ADD CONSTRAINT name`, options such as `NOT VALID` or `DEFERRABLE` included and names qualified by their schema), all three sorted by name and empty for a view, and `realtime`, `true` when the table is in the `baseveo_realtime` publication; 404 `not_found` if the schema does not exist |
 | `GET /schemas/{schema}/policies` | the row level security policies of the schema's tables: table, name, command (`ALL`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`), permissive, roles (`["public"]` for every role), `using` and `with_check` expressions or `null`; 404 `not_found` if the schema does not exist |
-| `POST /query` | runs `{"query": "..."}` and returns one result per statement |
+| `POST /query` | runs a script, a parameterized statement or a batch of them, and returns one result per statement: see [Request bodies](#request-bodies) |
 
-`POST /query` response:
+### Request bodies
+
+`POST /query` takes exactly one of `query` or `statements`:
+
+| Body | Runs |
+| --- | --- |
+| `{"query": "..."}` | a script: one or several statements, without values apart |
+| `{"query": "...", "params": [...]}` | one statement with its values, in one transaction; an empty `params` list counts |
+| `{"statements": [{"query": "...", "params": [...]}, ...]}` | 1 to 1000 statements, each with optional `params`, in one transaction |
+
+```json
+{"query": "UPDATE public.todos SET title = $1 WHERE id = $2", "params": ["milk", "7"]}
+```
+
+```json
+{"statements": [
+  {"query": "INSERT INTO public.todos (title) VALUES ($1)", "params": ["eggs"]},
+  {"query": "DELETE FROM public.todos WHERE id = $1", "params": ["3"]}
+]}
+```
+
+- **Values are never interpolated into the SQL**: they travel apart from it, as Postgres parameters. Put every value that comes from a person in `params`, never in `query`.
+- **A parameter is a string or `null`**, in the text form Postgres displays and accepts, which it converts to the type expected there: `"42"` for an `int`, `"{\"a\":1}"` for a `jsonb`. JSON numbers and booleans are refused, since their conversion would be ambiguous (`1.10` or `1.1`). A statement takes at most 65535 parameters.
+- **In a batch, the first error rolls back everything**, and `statement` in the error gives the index, from 0, of the statement at fault. Like a script, a batch that holds its own `COMMIT` or `ROLLBACK` gives up this guarantee.
+
+### Response
 
 ```json
 {"results": [
@@ -32,10 +57,10 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 | `error` | Status | Fields |
 | --- | --- | --- |
-| `query_failed` | 400 | Postgres error: `code` (SQLSTATE), `reason` (name of the condition, such as `undefined_column`, or of its class), `detail`, `hint`, `table`, `column`, `constraint`, `position` (character in the script, starting at 1). `detail` is sent as is: only the `service_role` key reaches meta |
+| `query_failed` | 400 | Postgres error: `code` (SQLSTATE), `reason` (name of the condition, such as `undefined_column`, or of its class), `detail`, `hint`, `table`, `column`, `constraint`, `position` (character in the script or the statement, starting at 1), `statement` (index in a batch, starting at 0; absent when the error only appears at the final commit, such as a deferred constraint, which `table` and `constraint` then name). `detail` is sent as is: only the `service_role` key reaches meta |
 | `statement_timeout` | 503 | same fields, `reason` = `query_canceled` |
 | `query_cancelled` | 499 | the client closed its request: Postgres stops the script at once and rolls it back. This is how Studio's Cancel button works; nobody reads this answer, it marks the access logs |
-| `invalid_query` | 400 | `reason`: `invalid_json` (with `position` in the body), `unknown_field` (with `expected` and `suggestion`), `invalid_field_type`, `empty_query`; 413 with `reason` = `body_too_large` for a body over 1 MiB |
+| `invalid_query` | 400 | `reason`: `invalid_json` (with `position` in the body), `unknown_field` (with `expected` and `suggestion`), `invalid_field_type` (a parameter that is not a string or `null` included), `empty_query`, `query_and_statements` (both or neither given, or `params` next to `statements`), `too_many_statements` (with `expected`), `too_many_params`; `parameter` gives the path in the body, such as `statements.2.params.0`; 413 with `reason` = `body_too_large` for a body over 1 MiB |
 | `database_unavailable` | 503 | |
 | `not_found` | 404 | `unknown_schema` (existing schemas in `expected`), `unknown_route` |
 | `method_not_allowed` | 405 | accepted methods in `expected` and `Allow` |
@@ -43,10 +68,10 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `forbidden` | 403 | `role_not_allowed` |
 | `internal_error` | 500 | unreadable catalog; the details stay in the logs |
 
-### Running scripts
+### Running scripts and statements
 
 - **As the `DATABASE_URL` user**, owner of the database: RLS does not apply and everything can be changed. The `service_role` key therefore gives full control of the database.
-- **One connection per script**, closed afterwards: `SET`, a transaction left open or a temporary table do not affect the next script.
+- **One connection per request**, closed afterwards: `SET`, a transaction left open or a temporary table do not affect the next request.
 - **One transaction per script**: an error rolls back the whole script, unless it contains its own `BEGIN` and `COMMIT`.
 - **`search_path` = `DB_SCHEMA`**: `CREATE TABLE todos` creates `public.todos`, not a table in a schema named after the user.
 

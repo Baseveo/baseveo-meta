@@ -36,25 +36,92 @@ func NewPostgres(databaseURL, schema string, statementTimeout time.Duration, max
 	return &Postgres{config: config, maxRows: maxRows}, nil
 }
 
-// Run implements Runner. A fresh connection per script means nothing the script changes in
-// its session (SET, an open transaction, temporary tables) can reach the next script. The
-// script goes in one simple-protocol message, so Postgres runs its statements in one implicit
-// transaction unless it holds its own BEGIN and COMMIT.
+// Run implements Runner. The script goes in one simple-protocol message, so Postgres runs its
+// statements in one implicit transaction unless it holds its own BEGIN and COMMIT.
 func (postgres *Postgres) Run(ctx context.Context, script string) ([]Result, error) {
 	if strings.TrimSpace(script) == "" {
 		return nil, ErrEmptyScript
 	}
+	return postgres.onConnection(ctx, func(connection *pgx.Conn) ([]Result, error) {
+		return postgres.read(connection, connection.PgConn().Exec(ctx, script))
+	})
+}
 
+// RunStatement implements Runner. Postgres gives a lone extended-protocol statement its own
+// transaction, so no BEGIN is needed.
+func (postgres *Postgres) RunStatement(ctx context.Context, statement Statement) (Result, error) {
+	results, err := postgres.onConnection(ctx, func(connection *pgx.Conn) ([]Result, error) {
+		result, err := postgres.execute(ctx, connection, statement)
+		return []Result{result}, err
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	return results[0], nil
+}
+
+// RunBatch implements Runner.
+func (postgres *Postgres) RunBatch(ctx context.Context, statements []Statement) ([]Result, error) {
+	var failed *int
+	results, err := postgres.onConnection(ctx, func(connection *pgx.Conn) ([]Result, error) {
+		if err := control(ctx, connection, "BEGIN"); err != nil {
+			return nil, err
+		}
+		results := make([]Result, 0, len(statements))
+		for index, statement := range statements {
+			result, err := postgres.execute(ctx, connection, statement)
+			if err != nil {
+				failed = &index
+				// Closing the connection would roll back too, but only after the answer: a retry
+				// could then wait on the locks of this batch. The statement error is the one worth
+				// reporting.
+				_ = control(ctx, connection, "ROLLBACK") //nolint:errcheck // see comment above
+				return nil, err
+			}
+			results = append(results, result)
+		}
+		return results, control(ctx, connection, "COMMIT")
+	})
+	var queryError *QueryError
+	if errors.As(err, &queryError) {
+		queryError.Statement = failed
+	}
+	return results, err
+}
+
+// execute sends statement through the extended protocol, which keeps its values out of the SQL
+// text and refuses more than one statement. The values carry no type, so Postgres infers it from
+// the query; they are sent, and the result comes back, as text.
+func (postgres *Postgres) execute(ctx context.Context, connection *pgx.Conn, statement Statement) (Result, error) {
+	values := make([][]byte, len(statement.Params))
+	for index, param := range statement.Params {
+		if param != nil {
+			values[index] = []byte(*param)
+		}
+	}
+	return postgres.readOne(connection, connection.PgConn().ExecParams(ctx, statement.Query, values, nil, nil, nil))
+}
+
+// control runs a transaction command, whose result holds nothing to return.
+func control(ctx context.Context, connection *pgx.Conn, command string) error {
+	_, err := connection.PgConn().Exec(ctx, command).ReadAll()
+	return err
+}
+
+// onConnection calls run with a fresh connection, closed afterwards, and translates its error.
+// Nothing a script or a statement changes in its session (SET, an open transaction, temporary
+// tables) can then reach the next one.
+func (postgres *Postgres) onConnection(ctx context.Context, run func(*pgx.Conn) ([]Result, error)) ([]Result, error) {
 	connection, err := pgx.ConnectConfig(ctx, postgres.config)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer func() {
-		// Closing only ends this script's session; there is nothing left to report.
+		// Closing only ends this session; there is nothing left to report.
 		_ = connection.Close(context.WithoutCancel(ctx)) //nolint:errcheck // see comment above
 	}()
 
-	results, err := postgres.read(connection, connection.PgConn().Exec(ctx, script))
+	results, err := run(connection)
 	if err != nil && ctx.Err() != nil {
 		// When ctx ends, pgx sends Postgres a cancel request, which stops the script at once and
 		// is answered with the same error as a timeout: the cause is the caller going away.
@@ -108,7 +175,7 @@ func (postgres *Postgres) readOne(connection *pgx.Conn, reader *pgconn.ResultRea
 			result.Truncated = true
 			continue
 		}
-		// The simple protocol sends values as text; the buffers are reused for the next row.
+		// Both protocols send values as text here; the buffers are reused for the next row.
 		row := make([]*string, len(reader.Values()))
 		for index, value := range reader.Values() {
 			if value != nil {

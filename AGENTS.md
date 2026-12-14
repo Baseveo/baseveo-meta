@@ -17,7 +17,7 @@ Baseveo Go service: catalog and SQL for Studio, restricted to the `service_role`
 ## Structure
 
 - `internal/catalog`: catalog types (tables, columns, constraints, policies), `Reader` interface, HTTP handler, reading from `pg_catalog` (`postgres.go`)
-- `internal/sqlrunner`: result types, `Runner` interface, HTTP handler, running scripts (`postgres.go`), Postgres condition names (`conditions.go`)
+- `internal/sqlrunner`: result types, `Runner` interface, HTTP handler, running scripts (simple protocol) and parameterized statements (extended protocol) (`postgres.go`), Postgres condition names (`conditions.go`)
 - `internal/identity`: refuses any role other than `service_role`
 - `internal/response`: shared JSON bodies and errors, 404 and 405 as JSON (`WithJSONErrors`)
 - `internal/config`: environment variables
@@ -25,7 +25,8 @@ Baseveo Go service: catalog and SQL for Studio, restricted to the `service_role`
 ## Security rules not to break
 
 - Every route goes through `identity.RequireServiceRole`, even though the gateway already filters `/meta/v1`.
-- A script has its own connection, closed after it: never a script on a pool connection, which would keep its `SET` and open transactions.
+- A script, a statement or a batch has its own connection, closed after it: never one on a pool connection, which would keep its `SET` and open transactions.
+- Parameters go to Postgres apart from the SQL text (`ExecParams`): never build SQL from a value.
 - `search_path` set to the exposed schema on each script connection.
 - Internal errors (connection, catalog) are logged, never returned as is to the client; only a script's Postgres errors are.
 

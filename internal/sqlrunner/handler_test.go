@@ -18,11 +18,34 @@ type fakeRunner struct {
 	results []sqlrunner.Result
 	err     error
 	script  *string
+	// statements receives what RunStatement and RunBatch were given.
+	statements *[]sqlrunner.Statement
+	batched    *bool
 }
 
 func (runner fakeRunner) Run(_ context.Context, script string) ([]sqlrunner.Result, error) {
 	if runner.script != nil {
 		*runner.script = script
+	}
+	return runner.results, runner.err
+}
+
+func (runner fakeRunner) RunStatement(_ context.Context, statement sqlrunner.Statement) (sqlrunner.Result, error) {
+	if runner.statements != nil {
+		*runner.statements = []sqlrunner.Statement{statement}
+	}
+	if runner.err != nil {
+		return sqlrunner.Result{}, runner.err
+	}
+	return runner.results[0], nil
+}
+
+func (runner fakeRunner) RunBatch(_ context.Context, statements []sqlrunner.Statement) ([]sqlrunner.Result, error) {
+	if runner.statements != nil {
+		*runner.statements = statements
+	}
+	if runner.batched != nil {
+		*runner.batched = true
 	}
 	return runner.results, runner.err
 }
@@ -94,4 +117,52 @@ func TestAScriptItsClientCancelledIsNotReportedAsATimeout(t *testing.T) {
 
 	assert.Equal(t, 499, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), `"error":"query_cancelled"`)
+}
+
+func TestParametersTravelApartFromTheQuery(t *testing.T) {
+	inserted := []sqlrunner.Result{{Command: "INSERT 0 1", Columns: []sqlrunner.Column{}, Rows: [][]*string{}}}
+	tests := []struct {
+		name        string
+		body        string
+		want        []sqlrunner.Statement
+		wantBatched bool
+	}{
+		{
+			name: "one statement", body: `{"query":"INSERT INTO todos VALUES ($1, $2)","params":["'); DROP TABLE todos; --",null]}`,
+			want: []sqlrunner.Statement{{Query: "INSERT INTO todos VALUES ($1, $2)", Params: []*string{text("'); DROP TABLE todos; --"), nil}}},
+		},
+		{
+			name: "an empty list of parameters", body: `{"query":"SELECT 1","params":[]}`,
+			want: []sqlrunner.Statement{{Query: "SELECT 1", Params: []*string{}}},
+		},
+		{
+			name: "a batch", body: `{"statements":[{"query":"INSERT INTO todos VALUES ($1)","params":["eggs"]},{"query":"DELETE FROM todos"}]}`,
+			want:        []sqlrunner.Statement{{Query: "INSERT INTO todos VALUES ($1)", Params: []*string{text("eggs")}}, {Query: "DELETE FROM todos"}},
+			wantBatched: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var received []sqlrunner.Statement
+			var batched bool
+
+			recorder := post(t, fakeRunner{results: inserted, statements: &received, batched: &batched}, test.body)
+
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Equal(t, test.want, received)
+			assert.Equal(t, test.wantBatched, batched)
+			assert.JSONEq(t, `{"results":[{"command":"INSERT 0 1","columns":[],"rows":[],"truncated":false}]}`, recorder.Body.String())
+		})
+	}
+}
+
+func TestTheLargestBatchIsAccepted(t *testing.T) {
+	recorder := post(t, fakeRunner{results: []sqlrunner.Result{}}, batchOf(1000))
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+}
+
+// batchOf returns a body with count statements.
+func batchOf(count int) string {
+	return `{"statements":[` + strings.TrimSuffix(strings.Repeat(`{"query":"SELECT 1"},`, count), ",") + "]}"
 }
