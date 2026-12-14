@@ -1,9 +1,12 @@
 package sqlrunner
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-meta/internal/response"
@@ -11,6 +14,9 @@ import (
 
 // bodyDecoder reads the request, whose script is capped at 1 MiB.
 var bodyDecoder = httperror.BodyDecoder{ErrorCode: "invalid_query", MaxBytes: 1 << 20}
+
+// maxStatements caps a batch, which holds one transaction open while it runs.
+const maxStatements = 1000
 
 // statusClientClosedRequest is the status nginx made common for a request its client gave up on.
 const statusClientClosedRequest = 499
@@ -30,8 +36,17 @@ func (handler *Handler) Register(router *http.ServeMux, wrap func(http.Handler) 
 	router.Handle("POST /query", wrap(http.HandlerFunc(handler.query)))
 }
 
+// queryRequest holds either Query or Statements. A nil Params means Query is a script; a list,
+// even empty, makes it a single parameterized statement.
 type queryRequest struct {
-	Query string `json:"query"`
+	Query      *string            `json:"query"`
+	Params     []*string          `json:"params"`
+	Statements []statementRequest `json:"statements"`
+}
+
+type statementRequest struct {
+	Query  string    `json:"query"`
+	Params []*string `json:"params"`
 }
 
 type queryResponse struct {
@@ -49,7 +64,12 @@ func (handler *Handler) query(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 
-	results, err := handler.runner.Run(request.Context(), body.Query)
+	if refusal := body.validate(); refusal != nil {
+		httperror.Write(writer, http.StatusBadRequest, *refusal)
+		return
+	}
+
+	results, err := handler.run(request.Context(), body)
 	var queryError *QueryError
 	switch {
 	case errors.Is(err, ErrEmptyScript):
@@ -70,4 +90,68 @@ func (handler *Handler) query(writer http.ResponseWriter, request *http.Request)
 	default:
 		response.WriteJSON(writer, http.StatusOK, queryResponse{Results: results})
 	}
+}
+
+// run picks the protocol the body asks for; validate has accepted it.
+func (handler *Handler) run(ctx context.Context, body queryRequest) ([]Result, error) {
+	switch {
+	case body.Statements != nil:
+		statements := make([]Statement, len(body.Statements))
+		for index, statement := range body.Statements {
+			statements[index] = Statement(statement)
+		}
+		return handler.runner.RunBatch(ctx, statements)
+	case body.Params != nil:
+		result, err := handler.runner.RunStatement(ctx, Statement{Query: *body.Query, Params: body.Params})
+		if err != nil {
+			return nil, err
+		}
+		return []Result{result}, nil
+	default:
+		return handler.runner.Run(ctx, *body.Query)
+	}
+}
+
+// validate returns the answer to a body that cannot run, or nil. An empty script is left to the
+// runner.
+func (body queryRequest) validate() *httperror.Response {
+	switch {
+	case (body.Query == nil) == (body.Statements == nil):
+		return invalidQuery("query_and_statements", "body", `give either "query" or "statements"`)
+	case body.Statements != nil && body.Params != nil:
+		return invalidQuery("query_and_statements", "params", `"params" goes with "query": each of the "statements" has its own`)
+	case body.Params != nil:
+		return validateStatement(statementRequest{Query: *body.Query, Params: body.Params}, "", "the query")
+	case body.Statements == nil:
+		return nil
+	case len(body.Statements) == 0:
+		return invalidQuery("empty_query", "statements", `"statements" is empty`)
+	case len(body.Statements) > maxStatements:
+		refusal := invalidQuery("too_many_statements", "statements", fmt.Sprintf("a batch holds at most %d statements", maxStatements))
+		refusal.Expected = []string{fmt.Sprintf("1 to %d statements", maxStatements)}
+		return refusal
+	}
+	for index, statement := range body.Statements {
+		if refusal := validateStatement(statement, fmt.Sprintf("statements.%d.", index), fmt.Sprintf("statement %d", index)); refusal != nil {
+			return refusal
+		}
+	}
+	return nil
+}
+
+// validateStatement checks one parameterized statement. parent prefixes the path of the field at fault,
+// as the body decoder writes it, and name is what the message calls the statement.
+func validateStatement(statement statementRequest, parent, name string) *httperror.Response {
+	switch {
+	case strings.TrimSpace(statement.Query) == "":
+		return invalidQuery("empty_query", parent+"query", name+" is empty")
+	case len(statement.Params) > MaxParams:
+		return invalidQuery("too_many_params", parent+"params", fmt.Sprintf("%s has more than %d parameters", name, MaxParams))
+	default:
+		return nil
+	}
+}
+
+func invalidQuery(reason, parameter, message string) *httperror.Response {
+	return &httperror.Response{Error: "invalid_query", Reason: reason, Message: message, Parameter: parameter}
 }

@@ -23,6 +23,19 @@ type Result struct {
 	Truncated bool `json:"truncated"`
 }
 
+// Statement is one SQL statement whose values travel apart from its text.
+type Statement struct {
+	// Query holds exactly one statement, with a placeholder ($1, $2) for each value.
+	Query string
+	// Params are the values in the text form Postgres reads and prints, nil for NULL. Postgres
+	// converts each one to the type its placeholder has in Query.
+	Params []*string
+}
+
+// MaxParams is how many values one statement can carry: the Postgres protocol counts them on
+// 16 bits.
+const MaxParams = 1<<16 - 1
+
 // QueryError is an error Postgres reported for the script, such as a syntax error.
 type QueryError struct {
 	Code string `json:"code"`
@@ -37,6 +50,10 @@ type QueryError struct {
 	Constraint string `json:"constraint,omitempty"`
 	// Position is the 1-based character where the error was found, 0 when unknown.
 	Position int32 `json:"position,omitempty"`
+	// Statement is the index from 0 of the statement at fault in a batch. It is nil for a script
+	// or a single statement, and for an error found when the batch commits, such as a deferred
+	// constraint.
+	Statement *int `json:"statement,omitempty"`
 }
 
 func (queryError *QueryError) Error() string {
@@ -58,9 +75,14 @@ var ErrCancelled = errors.New("script cancelled")
 // ErrEmptyScript reports a script with nothing to run.
 var ErrEmptyScript = errors.New("empty script")
 
-// Runner runs SQL scripts.
+// Runner runs SQL scripts and parameterized statements.
 type Runner interface {
 	// Run runs every statement of script and returns one Result per statement. A failing
 	// statement stops the script and comes back as a *QueryError.
 	Run(ctx context.Context, script string) ([]Result, error)
+	// RunStatement runs one statement in a transaction of its own.
+	RunStatement(ctx context.Context, statement Statement) (Result, error)
+	// RunBatch runs statements in one transaction and returns one Result per statement, in
+	// order. The first failure rolls back the batch and comes back as a *QueryError.
+	RunBatch(ctx context.Context, statements []Statement) ([]Result, error)
 }
