@@ -43,7 +43,11 @@ func (postgres *Postgres) Run(ctx context.Context, script string) ([]Result, err
 		return nil, ErrEmptyScript
 	}
 	return postgres.onConnection(ctx, func(connection *pgx.Conn) ([]Result, error) {
-		return postgres.read(connection, connection.PgConn().Exec(ctx, script))
+		results, err := postgres.read(connection, connection.PgConn().Exec(ctx, script))
+		if err != nil {
+			return nil, err
+		}
+		return nameTypes(ctx, connection, results)
 	})
 }
 
@@ -52,7 +56,10 @@ func (postgres *Postgres) Run(ctx context.Context, script string) ([]Result, err
 func (postgres *Postgres) RunStatement(ctx context.Context, statement Statement) (Result, error) {
 	results, err := postgres.onConnection(ctx, func(connection *pgx.Conn) ([]Result, error) {
 		result, err := postgres.execute(ctx, connection, statement)
-		return []Result{result}, err
+		if err != nil {
+			return nil, err
+		}
+		return nameTypes(ctx, connection, []typedResult{result})
 	})
 	if err != nil {
 		return Result{}, err
@@ -67,7 +74,7 @@ func (postgres *Postgres) RunBatch(ctx context.Context, statements []Statement) 
 		if err := control(ctx, connection, "BEGIN"); err != nil {
 			return nil, err
 		}
-		results := make([]Result, 0, len(statements))
+		results := make([]typedResult, 0, len(statements))
 		for index, statement := range statements {
 			result, err := postgres.execute(ctx, connection, statement)
 			if err != nil {
@@ -80,7 +87,10 @@ func (postgres *Postgres) RunBatch(ctx context.Context, statements []Statement) 
 			}
 			results = append(results, result)
 		}
-		return results, control(ctx, connection, "COMMIT")
+		if err := control(ctx, connection, "COMMIT"); err != nil {
+			return nil, err
+		}
+		return nameTypes(ctx, connection, results)
 	})
 	var queryError *QueryError
 	if errors.As(err, &queryError) {
@@ -92,7 +102,7 @@ func (postgres *Postgres) RunBatch(ctx context.Context, statements []Statement) 
 // execute sends statement through the extended protocol, which keeps its values out of the SQL
 // text and refuses more than one statement. The values carry no type, so Postgres infers it from
 // the query; they are sent, and the result comes back, as text.
-func (postgres *Postgres) execute(ctx context.Context, connection *pgx.Conn, statement Statement) (Result, error) {
+func (postgres *Postgres) execute(ctx context.Context, connection *pgx.Conn, statement Statement) (typedResult, error) {
 	values := make([][]byte, len(statement.Params))
 	for index, param := range statement.Params {
 		if param != nil {
@@ -147,8 +157,14 @@ func (postgres *Postgres) onConnection(ctx context.Context, run func(*pgx.Conn) 
 	return results, nil
 }
 
-func (postgres *Postgres) read(connection *pgx.Conn, reader *pgconn.MultiResultReader) ([]Result, error) {
-	results := []Result{}
+// typedResult is a result with the type OID of each of its columns, in the same order.
+type typedResult struct {
+	result      Result
+	columnTypes []uint32
+}
+
+func (postgres *Postgres) read(connection *pgx.Conn, reader *pgconn.MultiResultReader) ([]typedResult, error) {
+	results := []typedResult{}
 	for reader.NextResult() {
 		result, err := postgres.readOne(connection, reader.ResultReader())
 		if err != nil {
@@ -164,10 +180,12 @@ func (postgres *Postgres) read(connection *pgx.Conn, reader *pgconn.MultiResultR
 	return results, nil
 }
 
-func (postgres *Postgres) readOne(connection *pgx.Conn, reader *pgconn.ResultReader) (Result, error) {
+func (postgres *Postgres) readOne(connection *pgx.Conn, reader *pgconn.ResultReader) (typedResult, error) {
 	result := Result{Columns: []Column{}, Rows: [][]*string{}}
+	columnTypes := []uint32{}
 	for _, field := range reader.FieldDescriptions() {
 		result.Columns = append(result.Columns, Column{Name: field.Name, Type: typeName(connection, field.DataTypeOID)})
+		columnTypes = append(columnTypes, field.DataTypeOID)
 	}
 	for reader.NextRow() {
 		if len(result.Rows) == postgres.maxRows {
@@ -187,10 +205,71 @@ func (postgres *Postgres) readOne(connection *pgx.Conn, reader *pgconn.ResultRea
 	}
 	tag, err := reader.Close()
 	if err != nil {
-		return Result{}, err
+		return typedResult{}, err
 	}
 	result.Command = tag.String()
-	return result, nil
+	return typedResult{result: result, columnTypes: columnTypes}, nil
+}
+
+// nameTypes returns the results, naming the column types the driver does not know. Postgres describes a domain column by its base type, but an array of a domain by
+// the array type of the domain: an array of a domain over numeric then becomes _numeric, so
+// that a client reads its values as exact numbers. It runs once the results are read, as the
+// connection answers one query at a time.
+func nameTypes(ctx context.Context, connection *pgx.Conn, typed []typedResult) ([]Result, error) {
+	names := map[uint32]string{}
+	results := make([]Result, 0, len(typed))
+	for _, current := range typed {
+		result := current.result
+		for columnIndex, oid := range current.columnTypes {
+			if _, known := connection.TypeMap().TypeForOID(oid); known {
+				continue
+			}
+			name, resolved := names[oid]
+			if !resolved {
+				resolvedOID, err := withoutDomains(ctx, connection, oid)
+				if err != nil {
+					return nil, err
+				}
+				name = typeName(connection, resolvedOID)
+				if _, known := connection.TypeMap().TypeForOID(resolvedOID); !known {
+					name = typeName(connection, oid)
+				}
+				names[oid] = name
+			}
+			result.Columns[columnIndex].Type = name
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// withoutDomains gives the type oid stands for once its domains are replaced by their base
+// types: the base type of a domain, or the array of the base type for an array of a domain.
+// Any other type is oid itself.
+func withoutDomains(ctx context.Context, connection *pgx.Conn, oid uint32) (uint32, error) {
+	var resolved uint32
+	err := connection.QueryRow(ctx, `
+		WITH RECURSIVE chain(type_oid, is_array, depth) AS (
+		    SELECT CASE WHEN typcategory = 'A' AND typelem <> 0 THEN typelem ELSE oid END,
+		           typcategory = 'A' AND typelem <> 0,
+		           0
+		    FROM pg_catalog.pg_type
+		    WHERE oid = $1
+		    UNION ALL
+		    SELECT domain_type.typbasetype, chain.is_array, chain.depth + 1
+		    FROM chain
+		    JOIN pg_catalog.pg_type AS domain_type ON domain_type.oid = chain.type_oid
+		    WHERE domain_type.typtype = 'd'
+		)
+		SELECT coalesce(CASE WHEN chain.is_array THEN nullif(base_type.typarray, 0) ELSE base_type.oid END, $1::oid)
+		FROM (SELECT * FROM chain ORDER BY depth DESC LIMIT 1) AS chain
+		JOIN pg_catalog.pg_type AS base_type ON base_type.oid = chain.type_oid`,
+		oid,
+	).Scan(&resolved)
+	if err != nil {
+		return 0, fmt.Errorf("resolve column type: %w", err)
+	}
+	return resolved, nil
 }
 
 // typeName names built-in types; types the driver does not know, such as enums, keep their OID.
