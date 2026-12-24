@@ -33,12 +33,18 @@ type Config struct {
 // with a longer one, a single statement keeps all the time it was given.
 const defaultQueryTimeout = 2 * time.Minute
 
+// Port returns the port the service listens on. It needs no other setting, for the healthcheck
+// command.
+func Port(lookup func(string) (string, bool)) string {
+	return valueOr(lookup, "PORT", "8005")
+}
+
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
 func Load(lookup func(string) (string, bool)) (Config, error) {
 	var problems []error
 
 	settings := Config{
-		Port:          valueOr(lookup, "PORT", "8005"),
+		Port:          Port(lookup),
 		DatabaseURL:   valueOr(lookup, "DATABASE_URL", ""),
 		GatewaySecret: valueOr(lookup, "GATEWAY_SECRET", ""),
 		Schema:        valueOr(lookup, "DB_SCHEMA", "public"),
