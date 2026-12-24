@@ -17,11 +17,18 @@ import (
 
 func newRunner(t *testing.T, timeout time.Duration, maxRows int) *sqlrunner.Postgres {
 	t.Helper()
+	return newLimitedRunner(t, sqlrunner.Limits{
+		StatementTimeout: timeout, QueryTimeout: time.Minute, MaxRows: maxRows, MaxResultBytes: 1 << 20, MaxConcurrent: 5,
+	})
+}
+
+func newLimitedRunner(t *testing.T, limits sqlrunner.Limits) *sqlrunner.Postgres {
+	t.Helper()
 	databaseURL := os.Getenv("BASEVEO_META_TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("BASEVEO_META_TEST_DATABASE_URL is not set")
 	}
-	runner, err := sqlrunner.NewPostgres(databaseURL, "public", timeout, maxRows)
+	runner, err := sqlrunner.NewPostgres(databaseURL, "public", limits)
 	require.NoError(t, err)
 	return runner
 }

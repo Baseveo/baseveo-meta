@@ -62,7 +62,13 @@ func run() error {
 		return fmt.Errorf("reach database: %w", err)
 	}
 
-	runner, err := sqlrunner.NewPostgres(settings.DatabaseURL, settings.Schema, settings.StatementTimeout, settings.MaxRows)
+	runner, err := sqlrunner.NewPostgres(settings.DatabaseURL, settings.Schema, sqlrunner.Limits{
+		StatementTimeout: settings.StatementTimeout,
+		QueryTimeout:     settings.QueryTimeout,
+		MaxRows:          settings.MaxRows,
+		MaxResultBytes:   settings.MaxResultBytes,
+		MaxConcurrent:    settings.MaxConcurrentQueries,
+	})
 	if err != nil {
 		return fmt.Errorf("prepare SQL runner: %w", err)
 	}

@@ -21,7 +21,17 @@ type Config struct {
 	Schema           string
 	MaxRows          int
 	StatementTimeout time.Duration
+	// QueryTimeout bounds a whole request, StatementTimeout each of its statements.
+	QueryTimeout time.Duration
+	// MaxResultBytes bounds the values of all the results of a request together.
+	MaxResultBytes int
+	// MaxConcurrentQueries bounds the requests that run at once, each on its own connection.
+	MaxConcurrentQueries int
 }
+
+// defaultQueryTimeout is the QUERY_TIMEOUT of an installation whose STATEMENT_TIMEOUT is shorter;
+// with a longer one, a single statement keeps all the time it was given.
+const defaultQueryTimeout = 2 * time.Minute
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
 func Load(lookup func(string) (string, bool)) (Config, error) {
@@ -51,6 +61,22 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, errors.New("STATEMENT_TIMEOUT must be a duration of at least 1ms, such as 30s"))
 	}
 	settings.StatementTimeout = statementTimeout
+
+	queryTimeout, err := time.ParseDuration(valueOr(lookup, "QUERY_TIMEOUT", max(defaultQueryTimeout, statementTimeout).String()))
+	if err != nil || queryTimeout < time.Millisecond {
+		problems = append(problems, errors.New("QUERY_TIMEOUT must be a duration of at least 1ms, such as 2m"))
+	}
+	settings.QueryTimeout = queryTimeout
+
+	settings.MaxResultBytes, err = strconv.Atoi(valueOr(lookup, "MAX_RESULT_BYTES", "10485760"))
+	if err != nil || settings.MaxResultBytes <= 0 {
+		problems = append(problems, errors.New("MAX_RESULT_BYTES must be a positive integer"))
+	}
+
+	settings.MaxConcurrentQueries, err = strconv.Atoi(valueOr(lookup, "MAX_CONCURRENT_QUERIES", "10"))
+	if err != nil || settings.MaxConcurrentQueries <= 0 {
+		problems = append(problems, errors.New("MAX_CONCURRENT_QUERIES must be a positive integer"))
+	}
 
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)

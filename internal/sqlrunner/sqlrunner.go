@@ -19,9 +19,21 @@ type Result struct {
 	Columns []Column `json:"columns"`
 	// Rows hold values as Postgres prints them, nil for NULL.
 	Rows [][]*string `json:"rows"`
-	// Truncated is true when the statement returned more rows than the limit.
+	// Truncated is true when the statement returned more rows than Rows holds. The statement ran
+	// to its end all the same: its writes are not undone.
 	Truncated bool `json:"truncated"`
+	// TruncatedBy names the limit that Truncated comes from.
+	TruncatedBy TruncationCause `json:"truncated_by,omitempty"`
 }
+
+// TruncationCause is the limit that cut a result.
+type TruncationCause string
+
+// The limits that can cut a result.
+const (
+	TruncatedByRows  TruncationCause = "rows"
+	TruncatedByBytes TruncationCause = "bytes"
+)
 
 // Statement is one SQL statement whose values travel apart from its text.
 type Statement struct {
@@ -71,6 +83,17 @@ func (queryError *QueryError) TimedOut() bool {
 // ErrCancelled reports a script stopped because its caller went away, such as Studio's Cancel
 // button closing the request.
 var ErrCancelled = errors.New("script cancelled")
+
+// The errors of the limits that stop a request. None tells whether writes were kept: a script
+// that holds its own COMMIT may have committed some before it was stopped.
+var (
+	// ErrTooManyQueries reports a request refused before it ran, as too many others are running.
+	ErrTooManyQueries = errors.New("too many queries are running")
+	// ErrQueryTimeout reports a request stopped because all its statements together took too long.
+	ErrQueryTimeout = errors.New("query timeout")
+	// ErrRowTooLarge reports a request stopped at a row too large to hold in memory.
+	ErrRowTooLarge = errors.New("row too large")
+)
 
 // ErrEmptyScript reports a script with nothing to run.
 var ErrEmptyScript = errors.New("empty script")

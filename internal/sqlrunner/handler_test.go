@@ -119,6 +119,36 @@ func TestAScriptItsClientCancelledIsNotReportedAsATimeout(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), `"error":"query_cancelled"`)
 }
 
+func TestEachLimitHasItsOwnError(t *testing.T) {
+	tests := []struct {
+		err        error
+		wantStatus int
+		wantError  string
+		wantRetry  string
+	}{
+		{err: sqlrunner.ErrTooManyQueries, wantStatus: http.StatusServiceUnavailable, wantError: "too_many_queries", wantRetry: "1"},
+		{err: sqlrunner.ErrQueryTimeout, wantStatus: http.StatusServiceUnavailable, wantError: "query_timeout"},
+		{err: sqlrunner.ErrRowTooLarge, wantStatus: http.StatusBadRequest, wantError: "row_too_large"},
+	}
+	for _, test := range tests {
+		t.Run(test.wantError, func(t *testing.T) {
+			recorder := post(t, fakeRunner{err: fmt.Errorf("wrapped: %w", test.err)}, `{"query":"SELECT 1"}`)
+
+			assert.Equal(t, test.wantStatus, recorder.Code)
+			assert.Equal(t, test.wantRetry, recorder.Header().Get("Retry-After"))
+			assert.Contains(t, recorder.Body.String(), `"error":"`+test.wantError+`"`)
+		})
+	}
+}
+
+func TestAResultCutByItsSizeSaysSo(t *testing.T) {
+	runner := fakeRunner{results: []sqlrunner.Result{{Command: "SELECT 2", Truncated: true, TruncatedBy: sqlrunner.TruncatedByBytes}}}
+
+	recorder := post(t, runner, `{"query":"SELECT 1"}`)
+
+	assert.Contains(t, recorder.Body.String(), `"truncated":true,"truncated_by":"bytes"`)
+}
+
 func TestParametersTravelApartFromTheQuery(t *testing.T) {
 	inserted := []sqlrunner.Result{{Command: "INSERT 0 1", Columns: []sqlrunner.Column{}, Rows: [][]*string{}}}
 	tests := []struct {
