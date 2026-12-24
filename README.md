@@ -49,7 +49,7 @@ The gateway publishes the service under `/meta/v1`, removes this prefix and only
 ]}
 ```
 
-Values are text, as Postgres displays them, or `null`. Beyond `MAX_ROWS` rows, the rest is read but not returned, and `truncated` is `true`.
+Values are text, as Postgres displays them, or `null`. A result is cut beyond `MAX_ROWS` rows, or at the first row that no longer fits in `MAX_RESULT_BYTES`, which all the results of the request share: `truncated` is then `true`, and `truncated_by` is `rows` or `bytes` (absent otherwise). **A cut result does not undo anything**: the statement runs to its end, `command` counts all its rows, and its writes are kept.
 
 Numbers keep every digit: a `numeric` is `"19.90"` or `"1000.00"`, a `bigint` is `"9223372036854775807"`, and an array is its Postgres text, `"{1.50,NULL}"`. `type` is the name of the column's type in Postgres's catalog (`int4`, `int8`, `numeric`, `float8`, `_numeric` for `numeric[]`), the same for a view, an alias or an expression. A domain is named by its base type, and an array of a domain by the array of that base type: a column of a domain over `numeric(14,2)` is `numeric`, an array of it `_numeric`. A type the service does not know by name, such as an enum, is `oid <number>`. A client reads `numeric` and `int8` values from the text, never through a JavaScript number, which rounds them; `int2`, `int4` and the floats fit in one. This is the rule rest and realtime follow in JSON, where `numeric` and `bigint` values are strings: see [Numbers](https://github.com/Baseveo/baseveo-rest#numbers).
 
@@ -61,7 +61,10 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | --- | --- | --- |
 | `query_failed` | 400 | Postgres error: `code` (SQLSTATE), `reason` (name of the condition, such as `undefined_column`, or of its class), `detail`, `hint`, `table`, `column`, `constraint`, `position` (character in the script or the statement, starting at 1), `statement` (index in a batch, starting at 0; absent when the error only appears at the final commit, such as a deferred constraint, which `table` and `constraint` then name). `detail` is sent as is: only the `service_role` key reaches meta |
 | `statement_timeout` | 503 | same fields, `reason` = `query_canceled` |
-| `query_cancelled` | 499 | the client closed its request: Postgres stops the script at once and rolls it back. This is how Studio's Cancel button works; nobody reads this answer, it marks the access logs |
+| `query_timeout` | 503 | the whole request took longer than `QUERY_TIMEOUT`, and Postgres was told to stop it |
+| `too_many_queries` | 503 | `MAX_CONCURRENT_QUERIES` requests were already running, and none ended within 2 seconds: nothing was run. With `Retry-After` |
+| `row_too_large` | 400 | a single row is over 64 MB, more than the service holds in memory; the request was stopped |
+| `query_cancelled` | 499 | the client closed its request: Postgres stops the script at once and rolls back what it had not committed. This is how Studio's Cancel button works; nobody reads this answer, it marks the access logs |
 | `invalid_query` | 400 | `reason`: `invalid_json` (with `position` in the body), `unknown_field` (with `expected` and `suggestion`), `invalid_field_type` (a parameter that is not a string or `null` included), `empty_query`, `query_and_statements` (both or neither given, or `params` next to `statements`), `too_many_statements` (with `expected`), `too_many_params`; `parameter` gives the path in the body, such as `statements.2.params.0`; 413 with `reason` = `body_too_large` for a body over 1 MiB |
 | `database_unavailable` | 503 | |
 | `not_found` | 404 | `unknown_schema` (existing schemas in `expected`), `unknown_route` |
@@ -73,8 +76,11 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 ### Running scripts and statements
 
 - **As the `DATABASE_URL` user**, owner of the database: RLS does not apply and everything can be changed. The `service_role` key therefore gives full control of the database.
-- **One connection per request**, closed afterwards: `SET`, a transaction left open or a temporary table do not affect the next request.
+- **One connection per request**, closed afterwards, and at most `MAX_CONCURRENT_QUERIES` at once: `SET`, a transaction left open or a temporary table do not affect the next request.
 - **One transaction per script**: an error rolls back the whole script, unless it contains its own `BEGIN` and `COMMIT`.
+- **A stopped request keeps what it had committed**: `query_timeout`, `row_too_large`, `statement_timeout` and `query_cancelled` only undo what was not committed yet. A script without a `COMMIT` of its own, and a batch, are undone as a whole, except when they are stopped during their very last commit: check the data before running a write again.
+
+Studio shows the `message` of these errors as is, and "only the first N rows are shown" next to a cut result, whichever limit cut it.
 - **`search_path` = `DB_SCHEMA`**: `CREATE TABLE todos` creates `public.todos`, not a table in a schema named after the user.
 
 ## Configuration
@@ -85,7 +91,10 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
 | `DB_SCHEMA` | `public` | Schema where names without a schema land; the one rest exposes |
 | `MAX_ROWS` | `1000` | Maximum rows returned per statement |
-| `STATEMENT_TIMEOUT` | `30s` | Maximum duration of a statement |
+| `MAX_RESULT_BYTES` | `10485760` (10 MiB) | Maximum size of the values returned by one request, all its results together; each value counts for its text plus 32 bytes. The request body has its own limit, 1 MiB |
+| `STATEMENT_TIMEOUT` | `30s` | Maximum duration of a statement; a script can change it for itself |
+| `QUERY_TIMEOUT` | `2m`, or `STATEMENT_TIMEOUT` if longer | Maximum duration of a request, all its statements together; a script cannot change it |
+| `MAX_CONCURRENT_QUERIES` | `10` | Requests to `POST /query` that run at once, each on its own connection; keep it well under Postgres's `max_connections` |
 | `PORT` | `8005` | Listening port |
 
 `GET /healthz` answers without the gateway secret: `{"service":"meta","status":"ok","version"}`, the version being the release tag, or `dev` for a local build. Through the gateway: `GET /meta/v1/healthz` with the `service_role` key.

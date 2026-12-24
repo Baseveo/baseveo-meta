@@ -21,6 +21,9 @@ const maxStatements = 1000
 // statusClientClosedRequest is the status nginx made common for a request its client gave up on.
 const statusClientClosedRequest = 499
 
+// uncommittedOnly tells what a stopped query leaves behind, without promising more.
+const uncommittedOnly = "What it had not committed is rolled back; check what it had already committed."
+
 // Handler serves the SQL API.
 type Handler struct {
 	runner Runner
@@ -80,6 +83,15 @@ func (handler *Handler) query(writer http.ResponseWriter, request *http.Request)
 		// Nobody reads this answer; 499 (client closed request) tells the access logs why it ended.
 		slog.InfoContext(request.Context(), "script cancelled by the client")
 		response.WriteError(writer, statusClientClosedRequest, "query_cancelled", "the query was cancelled")
+	case errors.Is(err, ErrTooManyQueries):
+		slog.WarnContext(request.Context(), "query refused: too many are running")
+		writer.Header().Set("Retry-After", "1")
+		response.WriteError(writer, http.StatusServiceUnavailable, "too_many_queries", "too many queries are running: nothing was run, try again")
+	case errors.Is(err, ErrQueryTimeout):
+		slog.WarnContext(request.Context(), "query stopped by QUERY_TIMEOUT")
+		response.WriteError(writer, http.StatusServiceUnavailable, "query_timeout", "the query took too long in all and was stopped. "+uncommittedOnly)
+	case errors.Is(err, ErrRowTooLarge):
+		response.WriteError(writer, http.StatusBadRequest, "row_too_large", "a row is larger than 64 MB, and the query was stopped: select fewer or shorter columns. "+uncommittedOnly)
 	case errors.As(err, &queryError) && queryError.TimedOut():
 		response.WriteJSON(writer, http.StatusServiceUnavailable, queryErrorResponse{Error: "statement_timeout", QueryError: *queryError})
 	case errors.As(err, &queryError):
