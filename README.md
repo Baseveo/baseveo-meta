@@ -1,6 +1,6 @@
 # baseveo-meta
 
-Catalog and SQL of a Baseveo project, for Studio: list of schemas, of tables and views with their columns, of row level security policies, and running SQL scripts.
+Catalog and SQL of a Baseveo project, for Studio: list of schemas, of tables and views with their columns, of row level security policies, of applied migrations, and running SQL scripts.
 
 Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
@@ -13,7 +13,27 @@ The gateway publishes the service under `/meta/v1`, removes this prefix and only
 | `GET /schemas` | the database's schemas, without `pg_*` or `information_schema` |
 | `GET /schemas/{schema}/tables` | the schema's tables and views: kind, RLS enabled, estimated rows, primary key, columns (type, nullable, default, identity, generated), foreign keys (name, columns, referenced schema, table and columns, in key order, `on_update` and `on_delete`: `no action`, `restrict`, `cascade`, `set null` or `set default`), `unique_constraints` (name and columns in key order, without the primary key), `check_constraints` (name and `expression`, such as `(price > 0)`), `constraints` (every primary key, foreign key, unique, check and exclusion constraint: name, `type` as `primary_key`, `foreign_key`, `unique`, `check` or `exclusion`, and the complete `definition` to put after `ADD CONSTRAINT name`, options such as `NOT VALID` or `DEFERRABLE` included and names qualified by their schema), all three sorted by name and empty for a view, and `realtime`, `true` when the table is in the `baseveo_realtime` publication; 404 `not_found` if the schema does not exist |
 | `GET /schemas/{schema}/policies` | the row level security policies of the schema's tables: table, name, command (`ALL`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`), permissive, roles (`["public"]` for every role), `using` and `with_check` expressions or `null`; 404 `not_found` if the schema does not exist |
+| `GET /migrations?limit=&after=` | the migrations of the project that the database has applied: see [Applied migrations](#applied-migrations) |
 | `POST /query` | runs a script, a parameterized statement or a batch of them, and returns one result per statement: see [Request bodies](#request-bodies) |
+
+### Applied migrations
+
+`GET /migrations` lists what `baseveo db push` recorded in `baseveo_migrations.schema_migrations`. It is read-only, and before the first `db push` the list is empty and nothing is created. The services' own migrations and the SQL of the files are never in it.
+
+```bash
+curl "$BASEVEO_URL/meta/v1/migrations?limit=2" -H "apikey: $SERVICE_ROLE_KEY"
+```
+
+```json
+{"migrations": [
+  {"version": "20261201090000_create_todos.sql", "applied_at": "2026-12-01T09:05:12.482913Z", "sha256": null},
+  {"version": "20261225163000_add_tags.sql", "applied_at": "2026-12-25T16:31:40.120051Z", "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+], "next_after": "20261225163000_add_tags.sql"}
+```
+
+- **Order**: by `version`, the name of the file, in byte order, which is the order `db push` applies them in. A migration added late, with an older name, takes its place by name, not by date.
+- **Pages**: `limit` is 100 by default, 1000 at most. Give `next_after` as `after`, URL-encoded, to get the next page; it is `null` on the last one. No migration comes twice.
+- **`sha256`** is the digest of the content that was applied, or `null` for a migration applied before digests were recorded: nothing proves its content. The server does not have the files, so it cannot tell whether one changed since, nor which ones are pending: `baseveo db push --dry-run` compares them.
 
 ### Request bodies
 
@@ -66,12 +86,13 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `row_too_large` | 400 | a single row is over 64 MB, more than the service holds in memory; the request was stopped |
 | `query_cancelled` | 499 | the client closed its request: Postgres stops the script at once and rolls back what it had not committed. This is how Studio's Cancel button works; nobody reads this answer, it marks the access logs |
 | `invalid_query` | 400 | `reason`: `invalid_json` (with `position` in the body), `unknown_field` (with `expected` and `suggestion`), `invalid_field_type` (a parameter that is not a string or `null` included), `empty_query`, `query_and_statements` (both or neither given, or `params` next to `statements`), `too_many_statements` (with `expected`), `too_many_params`; `parameter` gives the path in the body, such as `statements.2.params.0`; 413 with `reason` = `body_too_large` for a body over 1 MiB |
+| `invalid_input` | 400 | a parameter of `GET /migrations`, named in `parameter`: `invalid_integer`, `out_of_range`, `invalid_version` |
 | `database_unavailable` | 503 | |
 | `not_found` | 404 | `unknown_schema` (existing schemas in `expected`), `unknown_route` |
 | `method_not_allowed` | 405 | accepted methods in `expected` and `Allow` |
 | `missing_identity` | 401 | |
 | `forbidden` | 403 | `role_not_allowed` |
-| `internal_error` | 500 | unreadable catalog; the details stay in the logs |
+| `internal_error` | 500 | unreadable catalog or migrations; the details stay in the logs |
 
 ### Running scripts and statements
 
@@ -109,7 +130,7 @@ The `e2e` workflow tests the proposed merge on internal pull requests (except De
 make check
 ```
 
-Integration tests, on a throwaway Postgres and as a superuser (they drop and recreate the `meta_integration` schema):
+Integration tests, on a throwaway Postgres and as a superuser (they drop and recreate the `meta_integration`, `meta_service_history` and `baseveo_migrations` schemas):
 
 ```bash
 docker run -d --rm --name baseveo-meta-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55475:5432 postgres:18
