@@ -23,7 +23,9 @@ import (
 	"github.com/baseveo/baseveo-meta/internal/health"
 	"github.com/baseveo/baseveo-meta/internal/identity"
 	"github.com/baseveo/baseveo-meta/internal/migrations"
+	"github.com/baseveo/baseveo-meta/internal/postgres"
 	"github.com/baseveo/baseveo-meta/internal/sqlrunner"
+	"github.com/baseveo/baseveo-meta/internal/studio"
 )
 
 // version is set at build time (-ldflags "-X main.version=v1.2.3") by the release image, and
@@ -73,6 +75,10 @@ func run() error {
 		return fmt.Errorf("reach database: %w", err)
 	}
 
+	if err := postgres.Migrate(signalContext, pool); err != nil {
+		return fmt.Errorf("apply migrations: %w", err)
+	}
+
 	runner, err := sqlrunner.NewPostgres(settings.DatabaseURL, settings.Schema, sqlrunner.Limits{
 		StatementTimeout: settings.StatementTimeout,
 		QueryTimeout:     settings.QueryTimeout,
@@ -98,6 +104,7 @@ func run() error {
 	catalog.NewHandler(catalog.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
 	migrations.NewHandler(migrations.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
 	sqlrunner.NewHandler(runner).Register(api, identity.RequireServiceRole)
+	studio.NewHandler(studio.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
 	router.Handle("/", guard.Wrap(httperror.WithJSONErrors(api)))
 
 	address := ":" + settings.Port

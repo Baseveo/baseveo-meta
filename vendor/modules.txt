@@ -2,6 +2,7 @@
 ## explicit; go 1.27.0
 github.com/baseveo/baseveo-go/gatewayauth
 github.com/baseveo/baseveo-go/httperror
+github.com/baseveo/baseveo-go/migrate
 github.com/baseveo/baseveo-go/pgcondition
 github.com/baseveo/baseveo-go/readiness
 github.com/baseveo/baseveo-go/requestid
