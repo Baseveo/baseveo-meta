@@ -22,6 +22,7 @@ import (
 	"github.com/baseveo/baseveo-meta/internal/config"
 	"github.com/baseveo/baseveo-meta/internal/health"
 	"github.com/baseveo/baseveo-meta/internal/identity"
+	"github.com/baseveo/baseveo-meta/internal/migrations"
 	"github.com/baseveo/baseveo-meta/internal/sqlrunner"
 )
 
@@ -95,6 +96,7 @@ func run() error {
 	router.Handle("GET "+readiness.Path, readiness.NewHandler("meta", version, slog.Default(), readiness.Check{Name: "database", Run: pool.Ping}))
 	api := http.NewServeMux()
 	catalog.NewHandler(catalog.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
+	migrations.NewHandler(migrations.NewPostgres(pool)).Register(api, identity.RequireServiceRole)
 	sqlrunner.NewHandler(runner).Register(api, identity.RequireServiceRole)
 	router.Handle("/", guard.Wrap(httperror.WithJSONErrors(api)))
 
