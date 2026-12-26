@@ -18,11 +18,12 @@ Baseveo Go service: catalog, SQL and saved scripts for Studio, restricted to the
 
 - `internal/catalog`: catalog types (tables, columns, constraints, policies), `Reader` interface, HTTP handler, reading from `pg_catalog` (`postgres.go`)
 - `internal/migrations`: applied migrations of the project, read from `baseveo_migrations.schema_migrations`, which `baseveo-go/migrate` writes for the CLI: `Reader` interface, HTTP handler, `postgres.go`. It never creates that schema
-- `internal/sqlrunner`: result types, `Runner` interface, HTTP handler, running scripts (simple protocol) and parameterized statements (extended protocol) (`postgres.go`), Postgres condition names (`conditions.go`)
+- `internal/sqlrunner`: result types, `Runner` interface, HTTP handler, running scripts (simple protocol) and parameterized statements (extended protocol) (`postgres.go`); Postgres condition names come from baseveo-go's `pgcondition`
 - `internal/studio`: the scripts and folders that Studio saves: types, `Store` interface, HTTP handler, body checks (`body.go`), `postgres.go`
 - `internal/postgres`: migrations of the `baseveo_studio` schema, applied at start; an applied migration never changes, a new one follows it
 - `internal/identity`: refuses any role other than `service_role`
-- `internal/response`: shared JSON bodies and errors, 404 and 405 as JSON (`WithJSONErrors`)
+- `internal/response`: shared JSON bodies and errors; 404 and 405 as JSON come from baseveo-go's `httperror.WithJSONErrors`
+- `internal/health`: `GET /healthz`, with the version the service was built as; `GET /readyz` comes from baseveo-go's `readiness`
 - `internal/config`: environment variables
 
 ## Security rules not to break
